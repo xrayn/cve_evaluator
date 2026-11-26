@@ -184,21 +184,16 @@ def get_epss_rank(percentile: float) -> str:
     """Return EPSS rank term based on percentile.
     
     EPSS percentile is a relative ranking: it indicates where a vulnerability
-    stands compared to all other scored CVEs. A 90th percentile vulnerability
-    has a higher EPSS score than 90% of all scored vulnerabilities.
+    stands compared to all other scored CVEs.
     """
-    if percentile < 10:
-        return "(V. low rank)"
-    elif percentile < 25:
-        return "(Low rank)"
+    if percentile < 25:
+        return "(Low)"
     elif percentile < 50:
         return "(Below avg)"
     elif percentile < 75:
         return "(Above avg)"
-    elif percentile < 90:
-        return "(High rank)"
     else:
-        return "(V. high rank)"
+        return "(High)"
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
