@@ -168,11 +168,11 @@ def get_epss_score(cve_id: str) -> dict | None:
                 epss = data["data"][0]
                 score_percent = float(epss.get("epss", "0")) * 100
                 percentile = float(epss.get("percentile", "0")) * 100
-                risk_level = get_epss_risk_level(percentile)
+                rank = get_epss_rank(percentile)
                 return {
                     "score": score_percent,
                     "percentile": percentile,
-                    "risk_level": risk_level
+                    "rank": rank
                 }
     except (HTTPError, URLError, TimeoutError, ValueError) as e:
         print(f"[Warning] EPSS API error for {cve_id}: {e}")
@@ -180,18 +180,25 @@ def get_epss_score(cve_id: str) -> dict | None:
     return None
 
 
-def get_epss_risk_level(percentile: float) -> str:
-    """Return EPSS risk level based on percentile."""
-    if percentile < 25:
-        return "(Lower risk)"
+def get_epss_rank(percentile: float) -> str:
+    """Return EPSS rank term based on percentile.
+    
+    EPSS percentile is a relative ranking: it indicates where a vulnerability
+    stands compared to all other scored CVEs. A 90th percentile vulnerability
+    has a higher EPSS score than 90% of all scored vulnerabilities.
+    """
+    if percentile < 10:
+        return "(Very low relative to population)"
+    elif percentile < 25:
+        return "(Low relative to population)"
     elif percentile < 50:
-        return "(Below average)"
+        return "(Below median relative to population)"
     elif percentile < 75:
-        return "(Above average)"
+        return "(Above median relative to population)"
     elif percentile < 90:
-        return "(High risk)"
+        return "(High relative to population)"
     else:
-        return "(Critical risk)"
+        return "(Very high relative to population)"
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
@@ -438,7 +445,7 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
         cve_details["epss"] = {
             "score": epss_info["score"],
             "percentile": epss_info["percentile"],
-            "risk_level": epss_info["risk_level"],
+            "rank": epss_info["rank"],
         }
     
     summary = ""
@@ -508,7 +515,7 @@ def format_html(data: dict) -> str:
         epss = details["epss"]
         parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
                      f'border-radius: 3px;">EPSS: {epss["score"]:.1f}%</span> '
-                     f'{escape_html(epss["risk_level"])}')
+                     f'{escape_html(epss["rank"])}')
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
@@ -573,7 +580,7 @@ def format_text(data: dict) -> str:
         parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f"EPSS: {epss['score']:.1f}% {epss['risk_level']}")
+        parts.append(f"EPSS: {epss['score']:.1f}% {epss['rank']}")
     
     lines.append(" | ".join(parts) if parts else "No details available")
     
