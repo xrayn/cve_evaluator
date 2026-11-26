@@ -186,13 +186,13 @@ def get_epss_rank(percentile: float) -> str:
     stands compared to all other scored CVEs.
     """
     if percentile < 25:
-        return "(Low)"
+        return "Low"
     elif percentile < 50:
-        return "(Below avg)"
+        return "Below avg"
     elif percentile < 75:
-        return "(Above avg)"
+        return "Above avg"
     else:
-        return "(High)"
+        return "High"
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
