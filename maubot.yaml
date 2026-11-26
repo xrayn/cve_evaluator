@@ -2,8 +2,9 @@ id: com.example.cvebot
 version: 1.0.0
 maubot: 0.4.0
 modules:
+  - cve_evaluator
   - cvebot
-main_class: CVEBot
+main_class: cvebot.CVEBot
 extra_files:
   - config.yaml
   - README.md
