@@ -1,4 +1,4 @@
-id: com.github.cvebot
+id: com.example.cvebot
 version: 1.0.0
 maubot: 0.4.0
 modules:
