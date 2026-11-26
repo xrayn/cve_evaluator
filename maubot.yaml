@@ -1,7 +1,10 @@
-maubot: 0.1.0
-id: com.example.cvebot
-version: 0.1.0
-license: MIT
+id: com.github.cvebot
+version: 1.0.0
+maubot: 0.4.0
 modules:
   - cvebot
+  - cve_evaluator
 main_class: CVEBot
+extra_files:
+  - config.yaml
+  - README.md
