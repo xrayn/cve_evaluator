@@ -161,7 +161,7 @@ def get_epss_risk(percentile: float) -> str:
         return "Low"
     elif percentile < 75:
         return "Moderate"
-    elif percentile < 90:
+    elif percentile < 95:
         return "High"
     else:
         return "Critical"
