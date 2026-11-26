@@ -606,82 +606,6 @@ def format_text(data: dict) -> str:
     return "\n".join(lines)
 
 
-def format_markdown(data: dict) -> str:
-    """Format CVE data as Markdown."""
-    lines = []
-    
-    cve_id = data["cve_id"]
-    lines.append(f"# CVE Evaluation for {cve_id}")
-    
-    lines.append("")
-    lines.append("## CVE Details")
-    
-    parts = []
-    details = data.get("cve_details", {})
-    
-    if "exploitation" in details:
-        parts.append(f"**Exploitation:** {details['exploitation']}")
-    if "automatable" in details:
-        parts.append(f"**Automatable:** {details['automatable']}")
-    if "impact" in details:
-        parts.append(f"**Impact:** {details['impact']}")
-    if "cvss" in details:
-        cvss = details["cvss"]
-        parts.append(f"**CVSS:** {cvss['score']} {cvss['version']} ({cvss['classification']})")
-    if "epss" in details:
-        epss = details["epss"]
-        parts.append(f"**EPSS:** {epss['score']:.1f}% {epss['risk_level']}")
-    
-    lines.append(" | ".join(parts) if parts else "No details available")
-    
-    if data.get("summary"):
-        lines.append("")
-        lines.append("## Summary")
-        lines.append(data["summary"][:800] + "...")
-    
-    if data.get("affected"):
-        lines.append("")
-        lines.append("## Affected Software")
-        lines.append(", ".join(data["affected"]))
-    
-    lines.append("")
-    lines.append("## Context-Based Evaluations")
-    lines.append("")
-    lines.append("| Context | Decision | SLA | Details |")
-    lines.append("|---------|----------|-----|---------|")
-    
-    for ctx in data["contexts"]:
-        lines.append(f"| {ctx['name']} | **{ctx['decision']}** | {ctx['sla']} | {ctx['details']} |")
-    
-    lines.append("")
-    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    lines.append(f"### Summary")
-    lines.append(f"Internet: **{decisions[0]}** | Local: **{decisions[1]}** | Critical: **{decisions[2]}**")
-    
-    lines.append("")
-    links = data.get("links", {})
-    lines.append("## Links")
-    lines.append(f"- [CVE Details]({links.get('cve_details', '')})")
-    lines.append(f"- [OpenCVE]({links.get('opencve', '')})")
-    lines.append("")
-    lines.append("*Choose the appropriate response based on your system context.*")
-    
-    return "\n".join(lines)
-
-
-def format_json(data: dict) -> str:
-    """Format CVE data as JSON."""
-    output = {
-        "cve_id": data["cve_id"],
-        "cve_details": data.get("cve_details", {}),
-        "summary": data.get("summary", ""),
-        "affected": data.get("affected", []),
-        "contexts": data.get("contexts", []),
-        "links": data.get("links", {}),
-    }
-    return json.dumps(output, indent=2)
-
-
 # =============================================================================
 # MAIN FORMAT FUNCTION
 # =============================================================================
@@ -691,13 +615,11 @@ def format_response(data: dict, formats: list[str] = None) -> dict:
     Format CVE data using specified format functions.
     """
     if formats is None:
-        formats = ['html', 'text', 'markdown', 'json']
+        formats = ['html', 'text']
     
     formatters = {
         'html': format_html,
         'text': format_text,
-        'markdown': format_markdown,
-        'json': format_json,
     }
     
     results = {}
@@ -722,8 +644,6 @@ def evaluate_cve(cve_id: str) -> dict:
             "error": f"Invalid CVE format: {cve_id}",
             "html": f"<div><h3>Invalid CVE ID</h3><p>Expected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)</p></div>",
             "text": f"Invalid CVE ID: {cve_id}\nExpected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)",
-            "markdown": f"# Invalid CVE ID\n\nExpected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)",
-            "json": json.dumps({"error": f"Invalid CVE format: {cve_id}"}),
         }
     
     cve_id = match.group(1).upper()
@@ -735,8 +655,6 @@ def evaluate_cve(cve_id: str) -> dict:
             "error": f"Could not retrieve CVE data for {cve_id}",
             "html": f"<div><h3>Not Found</h3><p>Could not retrieve data for {cve_id}</p></div>",
             "text": f"Could not retrieve CVE data for {cve_id}",
-            "markdown": f"# Not Found\n\nCould not retrieve data for {cve_id}",
-            "json": json.dumps({"error": f"Could not retrieve CVE data for {cve_id}"}),
         }
     
     epss_info = get_epss_score(cve_id)
@@ -755,8 +673,6 @@ def evaluate_cve(cve_id: str) -> dict:
         "data": structured_data,
         "html": formatted["html"],
         "text": formatted["text"],
-        "markdown": formatted["markdown"],
-        "json": formatted["json"],
     }
 
 
