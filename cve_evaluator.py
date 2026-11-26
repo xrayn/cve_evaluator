@@ -632,3 +632,36 @@ def evaluate_cve(cve_id: str) -> dict:
         "html": response["html"],
         "text": response["text"]
     }
+
+
+def main():
+    """Main function for command-line usage."""
+    import sys
+    
+    if len(sys.argv) < 2:
+        print("Usage: python3 cve_evaluator.py <CVE-ID>")
+        print("Example: python3 cve_evaluator.py CVE-2026-4738")
+        sys.exit(1)
+    
+    cve_id = sys.argv[1]
+    
+    # Evaluate the CVE
+    result = evaluate_cve(cve_id)
+    
+    if "error" in result:
+        print(f"Error: {result['error']}")
+        sys.exit(1)
+    
+    # Print formatted output
+    print("=" * 60)
+    print(result["text"])
+    print("=" * 60)
+    print()
+    print("HTML Output:")
+    print("-" * 40)
+    print(result["html"])
+    print("-" * 40)
+
+
+if __name__ == "__main__":
+    main()
