@@ -27,53 +27,111 @@ ADDITIONAL_EXPOSED_SUBNETS = [
     # "10.20.0.0/24",
 ]
 
-# CVE Cache to avoid redundant API calls
-CVE_CACHE = {}
+# CVE Cache structure: { key: (timestamp, data) }
+CVE_CACHE: dict[str, tuple[float, dict | None]] = {}
+KEV_STATE = {"timestamp": 0.0, "cves": set()}
+
+CACHE_TTL_SECONDS = 6 * 3600  # 6 hours validity
+
+
+# =============================================================================
+# KEV DATA RETRIEVAL
+# =============================================================================
+
+def get_cisa_kev_set() -> set[str]:
+    """Loads the official CISA KEV catalog with 6-hour TTL cache."""
+    now = time.time()
+    if KEV_STATE["cves"] and (now - KEV_STATE["timestamp"]) < CACHE_TTL_SECONDS:
+        return KEV_STATE["cves"]
+
+    kev_url = "https://www.cisa.gov/sites/default/files/2025-03/known_exploited_vulnerabilities.json"
+    req = urllib.request.Request(kev_url, headers={"User-Agent": "CVE-Bot/1.0"})
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            KEV_STATE["cves"] = {
+                vuln["cveID"].strip().upper()
+                for vuln in data.get("vulnerabilities", [])
+                if "cveID" in vuln
+            }
+            KEV_STATE["timestamp"] = now
+    except (HTTPError, URLError, TimeoutError) as e:
+        print(
+            f"[Warning] KEV API error: {e} - using existing cache as fallback."
+        )
+
+    return KEV_STATE["cves"]
+
 
 # =============================================================================
 # CVE DATA RETRIEVAL
 # =============================================================================
 
-def get_cisa_ssvc(cve_id: str) -> dict | None:
+def get_cisa_ssvc(cve_id: str, epss_score: float = 0.0) -> dict | None:
     """
-    Retrieves CISA-SSVC values via the official CVE API (with caching).
-    
-    Args:
-        cve_id: The CVE identifier (e.g., "CVE-2026-4738")
-    
-    Returns:
-        Dictionary with SSVC options or None if not found/available
+    Retrieves CISA-SSVC values with TTL cache and dynamically adjusts
+    'exploitation' based on KEV and EPSS.
     """
     cve_id = cve_id.strip().upper()
+    now = time.time()
+
+    # 1. Get raw data from CVE API (or from TTL cache)
+    raw_ssvc = None
     if cve_id in CVE_CACHE:
-        return CVE_CACHE[cve_id]
-    
-    url = f"https://cveawg.mitre.org/api/cve/{cve_id}"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "CVE-Bot/1.0"}
-    )
-    
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError) as e:
-        print(f"[Warning] API error for {cve_id}: {e}")
-        CVE_CACHE[cve_id] = None
+        cached_time, cached_data = CVE_CACHE[cve_id]
+        if (now - cached_time) < CACHE_TTL_SECONDS:
+            raw_ssvc = cached_data
+
+    if raw_ssvc is None and (
+        cve_id not in CVE_CACHE
+        or (now - CVE_CACHE[cve_id][0]) >= CACHE_TTL_SECONDS
+    ):
+        url = f"https://cveawg.mitre.org/api/cve/{cve_id}"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "CVE-Bot/1.0"}
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+
+            for adp in data.get("containers", {}).get("adp", []):
+                for metric in adp.get("metrics", []):
+                    other = metric.get("other", {})
+                    if other.get("type") == "ssvc":
+                        options = other.get("content", {}).get("options", [])
+                        raw_ssvc = {
+                            k.lower(): v.lower()
+                            for opt in options
+                            for k, v in opt.items()
+                        }
+                        break
+                if raw_ssvc:
+                    break
+
+            CVE_CACHE[cve_id] = (now, raw_ssvc)
+        except (HTTPError, URLError, TimeoutError) as e:
+            print(f"[Warning] API error for {cve_id}: {e}")
+            # Short negative cache (5 min) to prevent blocking on API hangs
+            CVE_CACHE[cve_id] = (now - CACHE_TTL_SECONDS + 300, None)
+            return None
+
+    if not raw_ssvc:
         return None
-    
-    # Extract SSVC data from the response
-    for adp in data.get("containers", {}).get("adp", []):
-        for metric in adp.get("metrics", []):
-            other = metric.get("other", {})
-            if other.get("type") == "ssvc":
-                options = other.get("content", {}).get("options", [])
-                result = {k.lower(): v.lower() for opt in options for k, v in opt.items()}
-                CVE_CACHE[cve_id] = result
-                return result
-    
-    CVE_CACHE[cve_id] = None
-    return None
+
+    # 2. Create a copy so the cached raw value stays unchanged
+    result = raw_ssvc.copy()
+    kev_set = get_cisa_kev_set()
+
+    # 3. Dynamic escalation based on KEV & current EPSS
+    if cve_id in kev_set or epss_score >= 0.50:
+        result["exploitation"] = "active"
+    elif epss_score >= 0.10 and result.get("exploitation") == "none":
+        result["exploitation"] = "poc"
+
+    return result
 
 
 def get_cve_details(cve_id: str) -> dict | None:
@@ -567,17 +625,18 @@ class CVEBot(Plugin):
         # Send initial response
         await evt.reply(f"🔍 Looking up **{cve_id}**... Please wait...")
         
-        # Retrieve CVE data from CISA SSVC
-        ssvc_data = get_cisa_ssvc(cve_id)
-        
-        # Retrieve full CVE details
+        # Retrieve full CVE details first (needed for CVSS and EPSS)
         cve_data = get_cve_details(cve_id)
-        
-        # Extract CVSS info from CVE data
-        cvss_info = get_cvss_score(cve_data) if cve_data else None
         
         # Extract EPSS info
         epss_info = get_epss_score(cve_id)
+        epss_score = epss_info["score"] / 100 if epss_info else 0.0  # Convert to 0-1 for ssvc lookup
+        
+        # Retrieve CVE data from CISA SSVC (with dynamic KEV/EPSS escalation)
+        ssvc_data = get_cisa_ssvc(cve_id, epss_score)
+        
+        # Extract CVSS info from CVE data
+        cvss_info = get_cvss_score(cve_data) if cve_data else None
         
         # Format and send response
         content = format_response(cve_id, ssvc_data, cvss_info, epss_info, cve_data)
