@@ -3,7 +3,8 @@ version: 1.0.0
 maubot: 0.4.0
 modules:
   - cvebot
-main_class: CVEBot
+  - cve_evaluator
+main_class: cvebot.CVEBot
 extra_files:
   - config.yaml
   - README.md
