@@ -19,11 +19,6 @@ DEFAULT_CRITICAL_SUBNETS = [
     "192.168.100.5",  # Example: Single critical server IP
 ]
 
-# Optional: Internal IPs that are exposed via NAT / Port Forwarding
-ADDITIONAL_EXPOSED_SUBNETS = [
-    # "10.20.0.0/24",
-]
-
 # CVE Cache structure: { key: (timestamp, data) }
 CVE_CACHE: dict[str, tuple[float, dict | None]] = {}
 KEV_STATE = {"timestamp": 0.0, "cves": set()}
@@ -158,15 +153,38 @@ def get_cve_details(cve_id: str) -> dict | None:
         return None
 
 
+def get_epss_risk(percentile: float) -> str:
+    """Return EPSS risk level based on percentile.
+    
+    Percentile shows where a vulnerability ranks compared to all CVEs.
+    We map this to risk levels: Low, Moderate, High, Critical.
+    """
+    if percentile < 50:
+        return "Low"
+    elif percentile < 75:
+        return "Moderate"
+    elif percentile < 95:
+        return "High"
+    else:
+        return "Critical"
+
+
+def get_epss_percentile_description(percentile: float) -> str:
+    """Return percentile description in the format: Top X% of CVEs."""
+    # Calculate how many CVEs are above this one
+    above = 100 - percentile
+    if above < 1:
+        return "Top <1% of CVEs"
+    elif above < 10:
+        return f"Top {above:.0f}% of CVEs"
+    else:
+        return f"Top {above:.0f}% of CVEs"
+
+
 def get_epss_score(cve_id: str) -> dict | None:
     """
     Retrieves EPSS score from First.org EPSS API.
-    
-    Args:
-        cve_id: The CVE identifier (e.g., "CVE-2026-4738")
-    
-    Returns:
-        Dictionary with 'score', 'percentile' or None if not found
+    Returns score and percentile-based risk level.
     """
     url = f"https://api.first.org/data/v1/epss?cve={cve_id}"
     req = urllib.request.Request(
@@ -179,33 +197,20 @@ def get_epss_score(cve_id: str) -> dict | None:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("data") and len(data["data"]) > 0:
                 epss = data["data"][0]
-                # Convert float to percentage (multiply by 100)
                 score_percent = float(epss.get("epss", "0")) * 100
                 percentile = float(epss.get("percentile", "0")) * 100
-                risk_level = get_epss_risk_level(percentile)
+                risk = get_epss_risk(percentile)
+                percentile_desc = get_epss_percentile_description(percentile)
                 return {
                     "score": score_percent,
                     "percentile": percentile,
-                    "risk_level": risk_level
+                    "risk": risk,
+                    "percentile_desc": percentile_desc
                 }
     except (HTTPError, URLError, TimeoutError, ValueError) as e:
         print(f"[Warning] EPSS API error for {cve_id}: {e}")
     
     return None
-
-
-def get_epss_risk_level(percentile: float) -> str:
-    """Return EPSS risk level based on percentile."""
-    if percentile < 25:
-        return "(Lower risk)"
-    elif percentile < 50:
-        return "(Below average)"
-    elif percentile < 75:
-        return "(Above average)"
-    elif percentile < 90:
-        return "(High risk)"
-    else:
-        return "(Critical risk)"
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
@@ -484,7 +489,8 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
         cve_details["epss"] = {
             "score": epss_info["score"],
             "percentile": epss_info["percentile"],
-            "risk_level": epss_info["risk_level"],
+            "risk": epss_info["risk"],
+            "percentile_desc": epss_info["percentile_desc"],
         }
     
     # Build summary and affected
@@ -557,8 +563,7 @@ def format_html(data: dict) -> str:
     if "epss" in details:
         epss = details["epss"]
         parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
-                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}%</span> '
-                     f'{escape_html(epss["risk_level"])}')
+                     f'border-radius: 3px;">EPSS Exploit Likelihood (30d): {epss["score"]:.1f}% ({epss["percentile_desc"]})</span>')
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
@@ -629,7 +634,7 @@ def format_text(data: dict) -> str:
         parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f"EPSS: {epss['score']:.1f}% {epss['risk_level']}")
+        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
     
     lines.append(" | ".join(parts) if parts else "No details available")
     
@@ -692,7 +697,7 @@ def format_markdown(data: dict) -> str:
         parts.append(f"**CVSS:** {cvss['score']} {cvss['version']} ({cvss['classification']})")
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f"**EPSS:** {epss['score']:.1f}% {epss['risk_level']}")
+        parts.append(f"**EPSS:** {epss['score']:.1f}% {epss['percentile_desc']}")
     
     lines.append(" | ".join(parts) if parts else "No details available")
     
@@ -705,7 +710,7 @@ def format_markdown(data: dict) -> str:
     if data.get("affected"):
         lines.append("")
         lines.append("## Affected Software")
-        lines.append(", ".join(data["affected"]))
+        lines.append(", ".join(data['affected']))
     
     # Context evaluations
     lines.append("")
@@ -824,7 +829,7 @@ def evaluate_cve(cve_id: str) -> dict:
     
     # Extract EPSS info
     epss_info = get_epss_score(cve_id)
-    epss_score = epss_info["score"] / 100 if epss_info else 0.0
+    epss_score = epss_info["score"] / 100 if epss_info else 0.0  # Convert to 0-1 for ssvc lookup
     
     # Retrieve CVE data from CISA SSVC (with dynamic KEV/EPSS escalation)
     ssvc_data = get_cisa_ssvc(cve_id, epss_score)
