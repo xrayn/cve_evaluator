@@ -171,7 +171,6 @@ def get_epss_score(cve_id: str) -> dict | None:
                 rank = get_epss_rank(percentile)
                 return {
                     "score": score_percent,
-                    "percentile": percentile,
                     "rank": rank
                 }
     except (HTTPError, URLError, TimeoutError, ValueError) as e:
@@ -439,7 +438,6 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
     if epss_info:
         cve_details["epss"] = {
             "score": epss_info["score"],
-            "percentile": epss_info["percentile"],
             "rank": epss_info["rank"],
         }
     
@@ -509,8 +507,7 @@ def format_html(data: dict) -> str:
     if "epss" in details:
         epss = details["epss"]
         parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
-                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}%</span> '
-                     f'{escape_html(epss["rank"])}')
+                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}% {epss["rank"]}</span>')
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
