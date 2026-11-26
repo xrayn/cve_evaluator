@@ -6,6 +6,7 @@ import urllib.request
 import json
 import re
 import ipaddress
+import html
 from urllib.error import HTTPError, URLError
 
 
@@ -381,7 +382,7 @@ def evaluate_cvss_fallback(cvss: float, is_critical: bool, is_exposed: bool) -> 
 
 def escape_html(text: str) -> str:
     """Escape HTML special characters."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
+    return html.escape(str(text))
 
 
 def get_cve_summary_and_affected(cve_data: dict) -> tuple[str, list[str]]:
@@ -422,59 +423,30 @@ def get_cve_summary_and_affected(cve_data: dict) -> tuple[str, list[str]]:
     return summary, affected_products
 
 
-def format_response(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None, 
+# =============================================================================
+# DATA STRUCTURE
+# =============================================================================
+
+def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
                    epss_info: dict | None, cve_data: dict | None) -> dict:
-    """Format the response using HTML for Matrix.
+    """
+    Build a structured data dictionary containing all CVE information.
+    
+    Args:
+        cve_id: The CVE identifier
+        ssvc_data: SSVC evaluation data
+        cvss_info: CVSS score information
+        epss_info: EPSS score information
+        cve_data: Full CVE details
     
     Returns:
-        Dictionary with 'html' and 'text' keys containing the formatted response.
+        Structured dictionary with all CVE data
     """
-    # Header
-    html = f'<div><h3>CVE Evaluation for {escape_html(cve_id)}</h3>'
-    
-    # CVE Details - compact format
-    html += '<h4>CVE Details</h4>'
-    html += '<p style="margin: 5px 0;">'
-    
-    details_parts = []
-    if ssvc_data:
-        exploitation = ssvc_data.get("exploitation", "Unknown").upper()
-        auto = ssvc_data.get("automatable", "Unknown").upper()
-        impact = ssvc_data.get("technical impact", "Unknown").upper()
-        details_parts.append(f"Exploitation: {exploitation}")
-        details_parts.append(f"Automatable: {auto}")
-        details_parts.append(f"Impact: {impact}")
-    
-    if cvss_info:
-        classification = cvss_info['classification']
-        classification_html = f'<span style="background: {get_classification_color(classification)}; color: white; padding: 2px 8px; border-radius: 3px;">{classification}</span>'
-        details_parts.append(f"CVSS {cvss_info['version']}: {cvss_info['score']} {classification_html}")
-    
-    if epss_info:
-        epss_html = f'<span style="background: #2196f3; color: white; padding: 2px 8px; border-radius: 3px;">EPSS: {epss_info["score"]:.1f}%</span>'
-        details_parts.append(f"{epss_html} {epss_info['risk_level']}")
-    
-    html += " | ".join(details_parts) if details_parts else "No details available"
-    html += '</p>'
-    
-    # Summary and affected software (if available)
-    if cve_data:
-        summary, affected_products = get_cve_summary_and_affected(cve_data)
-        if summary:
-            html += f'<p><b>Summary:</b> {escape_html(summary[:800])}...</p>'
-        if affected_products:
-            html += f'<p><b>Affected:</b> {escape_html(", ".join(affected_products))}</p>'
-    
-    # Context-Based Evaluations
-    html += '<h4>Context-Based Evaluations</h4>'
-    html += '<table>'
-    html += '<tr><th>Context</th><th>Decision</th><th>SLA</th><th>Details</th></tr>'
-    
-    # Evaluate for three different contexts
+    # Build context evaluations
     contexts = [
-        ("🌐 Internet-Exposed", False, True),    # Internet-exposed
-        ("🏠 Local System", False, False),       # Local/internal
-        ("⚠️ Critical System", True, False),     # Critical system
+        ("🌐 Internet-Exposed", False, True),
+        ("🏠 Local System", False, False),
+        ("⚠️ Critical System", True, False),
     ]
     
     results = []
@@ -482,90 +454,65 @@ def format_response(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
         if ssvc_data:
             decision, details = evaluate_ssvc(ssvc_data, is_critical, is_exposed)
         else:
-            # Fallback evaluation
             decision, details = evaluate_cvss_fallback(0.0, is_critical, is_exposed)
         
         sla = SLA_MAPPING.get(decision, "Unknown SLA")
-        results.append((context_name, decision, sla, details))
+        results.append({
+            "name": context_name,
+            "decision": decision,
+            "sla": sla,
+            "details": details,
+            "is_critical": is_critical,
+            "is_exposed": is_exposed,
+        })
     
-    for context_name, decision, sla, details in results:
-        decision_clean = decision.replace("**", "")
-        html += f'<tr>'
-        html += f'<td>{context_name}</td>'
-        html += f'<td><b>{escape_html(decision_clean)}</b></td>'
-        html += f'<td>{escape_html(sla)}</td>'
-        html += f'<td>{escape_html(details)}</td>'
-        html += '</tr>'
-    
-    html += '</table>'
-    
-    # Summary
-    decisions = [r[1].replace("**", "") for r in results]
-    html += f'<p><b>Summary:</b> Internet: <b>{escape_html(decisions[0])}</b> | Local: <b>{escape_html(decisions[1])}</b> | Critical: <b>{escape_html(decisions[2])}</b></p>'
-    
-    # Links
-    cve_url = f"https://cve.mitre.org/cgi-bin/cvename.cgi?name={cve_id}"
-    opencve_url = f"https://app.opencve.io/cve/{cve_id}"
-    html += f'<p style="margin-top: 10px;"><b>Links:</b> '
-    html += f'<a href="{cve_url}" style="color: #1a73e8;">CVE Details</a> | '
-    html += f'<a href="{opencve_url}" style="color: #1a73e8;">OpenCVE</a>'
-    html += '</p>'
-    
-    html += '<p><i>Choose the appropriate response based on your system context.</i></p>'
-    html += '</div>'
-    
-    # Plain text fallback
-    text_lines = []
-    text_lines.append(f"CVE Evaluation for {cve_id}")
-    
-    # CVE Details
-    text_lines.append("")
-    text_lines.append("CVE Details:")
-    details_parts = []
+    # Build CVE details section
+    cve_details = {}
     if ssvc_data:
-        details_parts.append(f"Exploitation: {ssvc_data.get('exploitation', 'Unknown').upper()}")
-        details_parts.append(f"Automatable: {ssvc_data.get('automatable', 'Unknown').upper()}")
-        details_parts.append(f"Impact: {ssvc_data.get('technical impact', 'Unknown').upper()}")
-    if cvss_info:
-        details_parts.append(f"CVSS {cvss_info['version']}: {cvss_info['score']} ({cvss_info['classification']})")
-    if epss_info:
-        details_parts.append(f"EPSS: {epss_info['score']:.1f}% {epss_info['risk_level']}")
-    text_lines.append(" | ".join(details_parts) if details_parts else "No details available")
+        cve_details["exploitation"] = ssvc_data.get("exploitation", "Unknown").upper()
+        cve_details["automatable"] = ssvc_data.get("automatable", "Unknown").upper()
+        cve_details["impact"] = ssvc_data.get("technical impact", "Unknown").upper()
     
-    # Summary and affected (if available)
+    if cvss_info:
+        cve_details["cvss"] = {
+            "score": cvss_info["score"],
+            "version": cvss_info["version"],
+            "classification": cvss_info["classification"],
+        }
+    
+    if epss_info:
+        cve_details["epss"] = {
+            "score": epss_info["score"],
+            "percentile": epss_info["percentile"],
+            "risk_level": epss_info["risk_level"],
+        }
+    
+    # Build summary and affected
+    summary = ""
+    affected_products = []
     if cve_data:
         summary, affected_products = get_cve_summary_and_affected(cve_data)
-        if summary:
-            text_lines.append(f"Summary: {summary[:800]}...")
-        if affected_products:
-            text_lines.append(f"Affected: {', '.join(affected_products)}")
     
-    # Context-Based Evaluations
-    text_lines.append("")
-    text_lines.append("Context-Based Evaluations:")
-    for context_name, decision, sla, details in results:
-        decision_clean = decision.replace("**", "")
-        text_lines.append(f"{context_name}:")
-        text_lines.append(f"  Decision: {decision_clean}")
-        text_lines.append(f"  SLA: {sla}")
-        text_lines.append(f"  {details}")
-        text_lines.append("")
-    
-    text_lines.append(f"Summary: Internet: {decisions[0]} | Local: {decisions[1]} | Critical: {decisions[2]}")
-    text_lines.append("")
-    text_lines.append("Links:")
-    text_lines.append(f"- CVE Details: {cve_url}")
-    text_lines.append(f"- OpenCVE: {opencve_url}")
-    text_lines.append("")
-    text_lines.append("Choose the appropriate response based on your system context.")
-    
-    text_content = "\n".join(text_lines)
+    # Build links
+    cve_url = f"https://cve.mitre.org/cgi-bin/cvename.cgi?name={cve_id}"
+    opencve_url = f"https://app.opencve.io/cve/{cve_id}"
     
     return {
-        "html": html,
-        "text": text_content
+        "cve_id": cve_id,
+        "cve_details": cve_details,
+        "summary": summary,
+        "affected": affected_products,
+        "contexts": results,
+        "links": {
+            "cve_details": cve_url,
+            "opencve": opencve_url,
+        },
     }
 
+
+# =============================================================================
+# FORMATTERS
+# =============================================================================
 
 def get_classification_color(classification: str) -> str:
     """Return hex color for CVSS classification."""
@@ -574,10 +521,270 @@ def get_classification_color(classification: str) -> str:
         "Low": "#4caf50",
         "Medium": "#ff9800",
         "High": "#f44336",
-        "Critical": "#7b1fa2"
+        "Critical": "#7b1fa2",
     }
     return colors.get(classification, "#607d8b")
 
+
+def format_html(data: dict) -> str:
+    """Format CVE data as HTML."""
+    lines = []
+    
+    # Header
+    cve_id = escape_html(data["cve_id"])
+    lines.append(f'<div><h3>CVE Evaluation for {cve_id}</h3>')
+    
+    # CVE Details
+    lines.append('<h4>CVE Details</h4>')
+    lines.append('<p style="margin: 5px 0;">')
+    
+    parts = []
+    details = data.get("cve_details", {})
+    
+    if "exploitation" in details:
+        parts.append(f"Exploitation: {escape_html(details['exploitation'])}")
+    if "automatable" in details:
+        parts.append(f"Automatable: {escape_html(details['automatable'])}")
+    if "impact" in details:
+        parts.append(f"Impact: {escape_html(details['impact'])}")
+    if "cvss" in details:
+        cvss = details["cvss"]
+        cls = cvss["classification"]
+        color = get_classification_color(cls)
+        parts.append(f"CVSS {escape_html(cvss['version'])}: {cvss['score']} "
+                     f'<span style="background: {color}; color: white; '
+                     f'padding: 2px 8px; border-radius: 3px;">{escape_html(cls)}</span>')
+    if "epss" in details:
+        epss = details["epss"]
+        parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
+                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}%</span> '
+                     f'{escape_html(epss["risk_level"])}')
+    
+    lines.append(" | ".join(parts) if parts else "No details available")
+    lines.append('</p>')
+    
+    # Summary and affected
+    if data.get("summary"):
+        summary = escape_html(data["summary"][:800])
+        lines.append(f'<p><b>Summary:</b> {summary}...</p>')
+    if data.get("affected"):
+        affected = escape_html(", ".join(data["affected"]))
+        lines.append(f'<p><b>Affected:</b> {affected}</p>')
+    
+    # Context evaluations
+    lines.append('<h4>Context-Based Evaluations</h4>')
+    lines.append('<table>')
+    lines.append('<tr><th>Context</th><th>Decision</th><th>SLA</th><th>Details</th></tr>')
+    
+    for ctx in data["contexts"]:
+        decision_clean = ctx["decision"].replace("**", "")
+        lines.append(f'<tr>')
+        lines.append(f'<td>{escape_html(ctx["name"])}</td>')
+        lines.append(f'<td><b>{escape_html(decision_clean)}</b></td>')
+        lines.append(f'<td>{escape_html(ctx["sla"])}</td>')
+        lines.append(f'<td>{escape_html(ctx["details"])}</td>')
+        lines.append('</tr>')
+    
+    lines.append('</table>')
+    
+    # Summary
+    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
+    lines.append(f'<p><b>Summary:</b> Internet: <b>{escape_html(decisions[0])}</b> | '
+                 f'Local: <b>{escape_html(decisions[1])}</b> | Critical: <b>{escape_html(decisions[2])}</b></p>')
+    
+    # Links
+    links = data.get("links", {})
+    lines.append(f'<p style="margin-top: 10px;"><b>Links:</b> '
+                 f'<a href="{escape_html(links.get("cve_details", ""))}" style="color: #1a73e8;">CVE Details</a> | '
+                 f'<a href="{escape_html(links.get("opencve", ""))}" style="color: #1a73e8;">OpenCVE</a>')
+    lines.append('</p>')
+    
+    lines.append('<p><i>Choose the appropriate response based on your system context.</i></p>')
+    lines.append('</div>')
+    
+    return "\n".join(lines)
+
+
+def format_text(data: dict) -> str:
+    """Format CVE data as plain text."""
+    lines = []
+    
+    # Header
+    lines.append(f"CVE Evaluation for {data['cve_id']}")
+    
+    # CVE Details
+    lines.append("")
+    lines.append("CVE Details:")
+    parts = []
+    details = data.get("cve_details", {})
+    
+    if "exploitation" in details:
+        parts.append(f"Exploitation: {details['exploitation']}")
+    if "automatable" in details:
+        parts.append(f"Automatable: {details['automatable']}")
+    if "impact" in details:
+        parts.append(f"Impact: {details['impact']}")
+    if "cvss" in details:
+        cvss = details["cvss"]
+        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
+    if "epss" in details:
+        epss = details["epss"]
+        parts.append(f"EPSS: {epss['score']:.1f}% {epss['risk_level']}")
+    
+    lines.append(" | ".join(parts) if parts else "No details available")
+    
+    # Summary and affected
+    if data.get("summary"):
+        lines.append(f"Summary: {data['summary'][:800]}...")
+    if data.get("affected"):
+        lines.append(f"Affected: {', '.join(data['affected'])}")
+    
+    # Context evaluations
+    lines.append("")
+    lines.append("Context-Based Evaluations:")
+    
+    for ctx in data["contexts"]:
+        lines.append(f"{ctx['name']}:")
+        lines.append(f"  Decision: {ctx['decision']}")
+        lines.append(f"  SLA: {ctx['sla']}")
+        lines.append(f"  {ctx['details']}")
+        lines.append("")
+    
+    # Summary
+    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
+    lines.append(f"Summary: Internet: {decisions[0]} | Local: {decisions[1]} | Critical: {decisions[2]}")
+    lines.append("")
+    
+    # Links
+    links = data.get("links", {})
+    lines.append("Links:")
+    lines.append(f"- CVE Details: {links.get('cve_details', '')}")
+    lines.append(f"- OpenCVE: {links.get('opencve', '')}")
+    lines.append("")
+    lines.append("Choose the appropriate response based on your system context.")
+    
+    return "\n".join(lines)
+
+
+def format_markdown(data: dict) -> str:
+    """Format CVE data as Markdown."""
+    lines = []
+    
+    # Header
+    cve_id = data["cve_id"]
+    lines.append(f"# CVE Evaluation for {cve_id}")
+    
+    # CVE Details
+    lines.append("")
+    lines.append("## CVE Details")
+    
+    parts = []
+    details = data.get("cve_details", {})
+    
+    if "exploitation" in details:
+        parts.append(f"**Exploitation:** {details['exploitation']}")
+    if "automatable" in details:
+        parts.append(f"**Automatable:** {details['automatable']}")
+    if "impact" in details:
+        parts.append(f"**Impact:** {details['impact']}")
+    if "cvss" in details:
+        cvss = details["cvss"]
+        parts.append(f"**CVSS:** {cvss['score']} {cvss['version']} ({cvss['classification']})")
+    if "epss" in details:
+        epss = details["epss"]
+        parts.append(f"**EPSS:** {epss['score']:.1f}% {epss['risk_level']}")
+    
+    lines.append(" | ".join(parts) if parts else "No details available")
+    
+    # Summary and affected
+    if data.get("summary"):
+        lines.append("")
+        lines.append("## Summary")
+        lines.append(data["summary"][:800] + "...")
+    
+    if data.get("affected"):
+        lines.append("")
+        lines.append("## Affected Software")
+        lines.append(", ".join(data["affected"]))
+    
+    # Context evaluations
+    lines.append("")
+    lines.append("## Context-Based Evaluations")
+    lines.append("")
+    lines.append("| Context | Decision | SLA | Details |")
+    lines.append("|---------|----------|-----|---------|")
+    
+    for ctx in data["contexts"]:
+        lines.append(f"| {ctx['name']} | **{ctx['decision']}** | {ctx['sla']} | {ctx['details']} |")
+    
+    # Summary
+    lines.append("")
+    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
+    lines.append(f"### Summary")
+    lines.append(f"Internet: **{decisions[0]}** | Local: **{decisions[1]}** | Critical: **{decisions[2]}**")
+    
+    # Links
+    lines.append("")
+    links = data.get("links", {})
+    lines.append("## Links")
+    lines.append(f"- [CVE Details]({links.get('cve_details', '')})")
+    lines.append(f"- [OpenCVE]({links.get('opencve', '')})")
+    lines.append("")
+    lines.append("*Choose the appropriate response based on your system context.*")
+    
+    return "\n".join(lines)
+
+
+def format_json(data: dict) -> str:
+    """Format CVE data as JSON."""
+    # Create a copy and convert to serializable format
+    output = {
+        "cve_id": data["cve_id"],
+        "cve_details": data.get("cve_details", {}),
+        "summary": data.get("summary", ""),
+        "affected": data.get("affected", []),
+        "contexts": data.get("contexts", []),
+        "links": data.get("links", {}),
+    }
+    return json.dumps(output, indent=2)
+
+
+# =============================================================================
+# MAIN FORMAT FUNCTION
+# =============================================================================
+
+def format_response(data: dict, formats: list[str] = None) -> dict:
+    """
+    Format CVE data using specified format functions.
+    
+    Args:
+        data: The structured CVE data dictionary
+        formats: List of format names to generate ('html', 'text', 'markdown', 'json')
+    
+    Returns:
+        Dictionary with format names as keys and formatted strings as values
+    """
+    if formats is None:
+        formats = ['html', 'text', 'markdown', 'json']
+    
+    formatters = {
+        'html': format_html,
+        'text': format_text,
+        'markdown': format_markdown,
+        'json': format_json,
+    }
+    
+    results = {}
+    for fmt in formats:
+        if fmt in formatters:
+            results[fmt] = formatters[fmt](data)
+    
+    return results
+
+
+# =============================================================================
+# EVALUATION
+# =============================================================================
 
 def evaluate_cve(cve_id: str) -> dict:
     """
@@ -587,7 +794,8 @@ def evaluate_cve(cve_id: str) -> dict:
         cve_id: The CVE identifier (e.g., "CVE-2026-4738")
     
     Returns:
-        Dictionary with 'html', 'text', 'ssvc_data', 'cvss_info', 'epss_info', 'cve_data'
+        Dictionary with 'html', 'text', 'markdown', 'json' formatted outputs
+        plus 'data' key containing the structured data
     """
     # Extract just the CVE ID (in case there's extra text)
     match = re.search(r"(CVE-\d{4}-\d{4,7})", cve_id, re.IGNORECASE)
@@ -595,7 +803,9 @@ def evaluate_cve(cve_id: str) -> dict:
         return {
             "error": f"Invalid CVE format: {cve_id}",
             "html": f"<div><h3>Invalid CVE ID</h3><p>Expected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)</p></div>",
-            "text": f"Invalid CVE ID: {cve_id}\nExpected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)"
+            "text": f"Invalid CVE ID: {cve_id}\nExpected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)",
+            "markdown": f"# Invalid CVE ID\n\nExpected format: CVE-YYYY-NNNNN (e.g., CVE-2026-4738)",
+            "json": json.dumps({"error": f"Invalid CVE format: {cve_id}"}),
         }
     
     cve_id = match.group(1).upper()
@@ -607,12 +817,14 @@ def evaluate_cve(cve_id: str) -> dict:
         return {
             "error": f"Could not retrieve CVE data for {cve_id}",
             "html": f"<div><h3>Not Found</h3><p>Could not retrieve data for {cve_id}</p></div>",
-            "text": f"Could not retrieve CVE data for {cve_id}"
+            "text": f"Could not retrieve CVE data for {cve_id}",
+            "markdown": f"# Not Found\n\nCould not retrieve data for {cve_id}",
+            "json": json.dumps({"error": f"Could not retrieve CVE data for {cve_id}"}),
         }
     
     # Extract EPSS info
     epss_info = get_epss_score(cve_id)
-    epss_score = epss_info["score"] / 100 if epss_info else 0.0  # Convert to 0-1 for ssvc lookup
+    epss_score = epss_info["score"] / 100 if epss_info else 0.0
     
     # Retrieve CVE data from CISA SSVC (with dynamic KEV/EPSS escalation)
     ssvc_data = get_cisa_ssvc(cve_id, epss_score)
@@ -620,19 +832,25 @@ def evaluate_cve(cve_id: str) -> dict:
     # Extract CVSS info from CVE data
     cvss_info = get_cvss_score(cve_data) if cve_data else None
     
+    # Build structured data
+    structured_data = build_cve_data(cve_id, ssvc_data, cvss_info, epss_info, cve_data)
+    
     # Format response
-    response = format_response(cve_id, ssvc_data, cvss_info, epss_info, cve_data)
+    formatted = format_response(structured_data)
     
     return {
         "cve_id": cve_id,
-        "ssvc_data": ssvc_data,
-        "cvss_info": cvss_info,
-        "epss_info": epss_info,
-        "cve_data": cve_data,
-        "html": response["html"],
-        "text": response["text"]
+        "data": structured_data,
+        "html": formatted["html"],
+        "text": formatted["text"],
+        "markdown": formatted["markdown"],
+        "json": formatted["json"],
     }
 
+
+# =============================================================================
+# CLI ENTRY POINT
+# =============================================================================
 
 def main():
     """Main function for command-line usage."""
@@ -652,15 +870,30 @@ def main():
         print(f"Error: {result['error']}")
         sys.exit(1)
     
-    # Print formatted output
+    # Print formatted outputs
+    print("=" * 60)
+    print("PLAIN TEXT OUTPUT")
     print("=" * 60)
     print(result["text"])
-    print("=" * 60)
     print()
-    print("HTML Output:")
-    print("-" * 40)
+    
+    print("=" * 60)
+    print("MARKDOWN OUTPUT")
+    print("=" * 60)
+    print(result["markdown"])
+    print()
+    
+    print("=" * 60)
+    print("HTML OUTPUT")
+    print("=" * 60)
     print(result["html"])
-    print("-" * 40)
+    print()
+    
+    print("=" * 60)
+    print("JSON OUTPUT")
+    print("=" * 60)
+    print(result["json"])
+    print()
 
 
 if __name__ == "__main__":

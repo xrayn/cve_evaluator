@@ -48,10 +48,11 @@ class CVEBot(Plugin):
             return
         
         # Format and send response
+        # Use HTML format for Matrix (rich text) with plain text fallback
         content = TextMessageEventContent(
             msgtype=MessageType.NOTICE,
             format=Format.HTML,
-            body=result["text"],
-            formatted_body=result["html"]
+            body=result["text"],  # Plain text fallback
+            formatted_body=result["html"]  # HTML with rich formatting
         )
         await evt.respond(content)
