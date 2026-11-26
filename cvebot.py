@@ -167,6 +167,18 @@ def get_epss_risk(percentile: float) -> str:
         return "Critical"
 
 
+def get_epss_percentile_description(percentile: float) -> str:
+    """Return percentile description in the format: Top X% of CVEs."""
+    # Calculate how many CVEs are above this one
+    above = 100 - percentile
+    if above < 1:
+        return "Top <1% of CVEs"
+    elif above < 10:
+        return f"Top {above:.0f}% of CVEs"
+    else:
+        return f"Top {above:.0f}% of CVEs"
+
+
 def get_epss_score(cve_id: str) -> dict | None:
     """
     Retrieves EPSS score from First.org EPSS API.
@@ -186,10 +198,12 @@ def get_epss_score(cve_id: str) -> dict | None:
                 score_percent = float(epss.get("epss", "0")) * 100
                 percentile = float(epss.get("percentile", "0")) * 100
                 risk = get_epss_risk(percentile)
+                percentile_desc = get_epss_percentile_description(percentile)
                 return {
                     "score": score_percent,
                     "percentile": percentile,
-                    "risk": risk
+                    "risk": risk,
+                    "percentile_desc": percentile_desc
                 }
     except (HTTPError, URLError, TimeoutError, ValueError) as e:
         print(f"[Warning] EPSS API error for {cve_id}: {e}")
@@ -445,6 +459,7 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
             "score": epss_info["score"],
             "percentile": epss_info["percentile"],
             "risk": epss_info["risk"],
+            "percentile_desc": epss_info["percentile_desc"],
         }
     
     summary = ""
@@ -513,7 +528,7 @@ def format_html(data: dict) -> str:
     if "epss" in details:
         epss = details["epss"]
         parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
-                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}% ({epss["risk"]})</span>')
+                     f'border-radius: 3px;">EPSS Exploit Likelihood (30d): {epss["score"]:.1f}% ({epss["percentile_desc"]})</span>')
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
@@ -578,7 +593,7 @@ def format_text(data: dict) -> str:
         parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f"EPSS: {epss['score']:.1f}% ({epss['risk']})")
+        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
     
     lines.append(" | ".join(parts) if parts else "No details available")
     
