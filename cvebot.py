@@ -154,6 +154,7 @@ def get_cve_details(cve_id: str) -> dict | None:
 def get_epss_score(cve_id: str) -> dict | None:
     """
     Retrieves EPSS score from First.org EPSS API.
+    Returns only the score (probability) - rank/percentile removed as it's confusing.
     """
     url = f"https://api.first.org/data/v1/epss?cve={cve_id}"
     req = urllib.request.Request(
@@ -167,11 +168,8 @@ def get_epss_score(cve_id: str) -> dict | None:
             if data.get("data") and len(data["data"]) > 0:
                 epss = data["data"][0]
                 score_percent = float(epss.get("epss", "0")) * 100
-                percentile = float(epss.get("percentile", "0")) * 100
-                rank = get_epss_rank(percentile)
                 return {
-                    "score": score_percent,
-                    "rank": rank
+                    "score": score_percent
                 }
     except (HTTPError, URLError, TimeoutError, ValueError) as e:
         print(f"[Warning] EPSS API error for {cve_id}: {e}")
@@ -179,20 +177,7 @@ def get_epss_score(cve_id: str) -> dict | None:
     return None
 
 
-def get_epss_rank(percentile: float) -> str:
-    """Return EPSS rank term based on percentile.
-    
-    EPSS percentile is a relative ranking: it indicates where a vulnerability
-    stands compared to all other scored CVEs.
-    """
-    if percentile < 25:
-        return "Bottom 25%"
-    elif percentile < 50:
-        return "25-50%"
-    elif percentile < 75:
-        return "50-75%"
-    else:
-        return "Top 25%"
+# EPSS rank function removed - percentile rank is confusing for users
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
@@ -438,7 +423,6 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
     if epss_info:
         cve_details["epss"] = {
             "score": epss_info["score"],
-            "rank": epss_info["rank"],
         }
     
     summary = ""
@@ -507,7 +491,7 @@ def format_html(data: dict) -> str:
     if "epss" in details:
         epss = details["epss"]
         parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
-                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}% {epss["rank"]}</span>')
+                     f'border-radius: 3px;">EPSS: {epss["score"]:.1f}%</span>')
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
@@ -572,7 +556,7 @@ def format_text(data: dict) -> str:
         parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f"EPSS: {epss['score']:.1f}% {epss['rank']}")
+        parts.append(f"EPSS: {epss['score']:.1f}%")
     
     lines.append(" | ".join(parts) if parts else "No details available")
     
