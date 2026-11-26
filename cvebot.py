@@ -2,12 +2,25 @@
 # A plugin that provides CVE information with context-based evaluation
 # This file contains the bot-specific implementation
 
+import importlib
+import sys
 from maubot import Plugin, MessageEvent
 from mautrix.types import TextMessageEventContent, MessageType, Format
 from maubot.handlers import command
 
-# Import core evaluation logic
-from cve_evaluator import evaluate_cve
+
+def get_evaluate_cve():
+    """Dynamically import evaluate_cve from cve_evaluator module."""
+    try:
+        module = sys.modules.get('cve_evaluator')
+        if module:
+            return module.evaluate_cve
+        
+        # Try to import directly
+        import cve_evaluator
+        return cve_evaluator.evaluate_cve
+    except ImportError as e:
+        raise RuntimeError(f"Could not import cve_evaluator: {e}")
 
 
 class CVEBot(Plugin):
@@ -38,6 +51,9 @@ class CVEBot(Plugin):
         
         # Send initial response
         await evt.reply(f"🔍 Looking up **{cve_id}**... Please wait...")
+        
+        # Get evaluate_cve dynamically
+        evaluate_cve = get_evaluate_cve()
         
         # Evaluate the CVE using the core evaluation logic
         result = evaluate_cve(cve_id)
