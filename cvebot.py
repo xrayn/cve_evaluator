@@ -188,17 +188,17 @@ def get_epss_rank(percentile: float) -> str:
     has a higher EPSS score than 90% of all scored vulnerabilities.
     """
     if percentile < 10:
-        return "(Very low relative to population)"
+        return "(V. low rank)"
     elif percentile < 25:
-        return "(Low relative to population)"
+        return "(Low rank)"
     elif percentile < 50:
-        return "(Below median relative to population)"
+        return "(Below avg)"
     elif percentile < 75:
-        return "(Above median relative to population)"
+        return "(Above avg)"
     elif percentile < 90:
-        return "(High relative to population)"
+        return "(High rank)"
     else:
-        return "(Very high relative to population)"
+        return "(V. high rank)"
 
 
 def get_cvss_score(cve_data: dict) -> dict | None:
