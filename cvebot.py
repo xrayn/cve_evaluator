@@ -7,7 +7,7 @@ from mautrix.types import TextMessageEventContent, MessageType, Format
 from maubot.handlers import command
 
 # Import core evaluation logic
-from .cve_evaluator import evaluate_cve
+from cve_evaluator import evaluate_cve
 
 
 class CVEBot(Plugin):
