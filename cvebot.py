@@ -44,7 +44,7 @@ def get_cisa_kev_set() -> set[str]:
     if KEV_STATE["cves"] and (now - KEV_STATE["timestamp"]) < CACHE_TTL_SECONDS:
         return KEV_STATE["cves"]
 
-    kev_url = "https://www.cisa.gov/sites/default/files/2025-03/known_exploited_vulnerabilities.json"
+    kev_url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
     req = urllib.request.Request(kev_url, headers={"User-Agent": "CVE-Bot/1.0"})
 
     try:
