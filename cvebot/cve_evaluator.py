@@ -262,12 +262,43 @@ def get_cvss_classification(score: float) -> str:
 PRIORITY_ORDER = {"Act": 4, "Attend": 3, "Track*": 2, "Track": 1}
 
 # SLA mapping for decision levels
+# Loaded from config.yaml in the bot, defaults to these values
 SLA_MAPPING = {
     "Act": "24-48 hours (Emergency)",
     "Attend": "3-7 days (Urgent)",
     "Track*": "14-30 days (Monitor)",
     "Track": "Regular patch cycle",
 }
+
+
+class SLAConfig:
+    """Configuration class for SLA mappings."""
+    
+    def __init__(self):
+        self._sla_mapping = SLA_MAPPING.copy()
+    
+    def update(self, sla_mapping: dict) -> None:
+        """Update SLA mapping from config."""
+        if sla_mapping:
+            self._sla_mapping = sla_mapping.copy()
+    
+    def get(self) -> dict:
+        """Get SLA mapping."""
+        return self._sla_mapping.copy()
+
+
+# Global SLA config instance
+sla_config = SLAConfig()
+
+
+def get_sla_mapping() -> dict:
+    """Get SLA mapping from config."""
+    return sla_config.get()
+
+
+def set_sla_mapping(mapping: dict) -> None:
+    """Set SLA mapping from config."""
+    sla_config.update(mapping)
 
 
 def is_ip_in_networks(ip_str: str, networks: list[str]) -> bool:
@@ -461,7 +492,7 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
         else:
             decision, details = evaluate_cvss_fallback(0.0, is_critical, is_exposed)
         
-        sla = SLA_MAPPING.get(decision, "Unknown SLA")
+        sla = get_sla_mapping().get(decision, "Unknown SLA")
         results.append({
             "name": context_name,
             "decision": decision,
@@ -856,81 +887,6 @@ def evaluate_cve(cve_id: str) -> dict:
 # =============================================================================
 # COMMAND LINE INTERFACE
 # =============================================================================
-
-def format_text_filtered(data: dict, internet_facing: bool = False, critical: bool = False) -> str:
-    """Format CVE data as plain text with filtered contexts."""
-    lines = []
-    
-    # Header
-    lines.append(f"CVE Evaluation for {data['cve_id']}")
-    
-    # CVE Details
-    lines.append("")
-    lines.append("CVE Details:")
-    parts = []
-    details = data.get("cve_details", {})
-    
-    if "exploitation" in details:
-        parts.append(f"Exploitation: {details['exploitation']}")
-    if "automatable" in details:
-        parts.append(f"Automatable: {details['automatable']}")
-    if "impact" in details:
-        parts.append(f"Impact: {details['impact']}")
-    if "cvss" in details:
-        cvss = details["cvss"]
-        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
-    if "epss" in details:
-        epss = details["epss"]
-        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
-    
-    lines.append(" | ".join(parts) if parts else "No details available")
-    
-    # Summary and affected
-    if data.get("summary"):
-        lines.append(f"Summary: {data['summary'][:800]}...")
-    if data.get("affected"):
-        lines.append(f"Affected: {', '.join(data['affected'])}")
-    
-    # Context evaluations - filter based on flags
-    lines.append("")
-    lines.append("Context-Based Evaluations:")
-    
-    contexts = data["contexts"]
-    if internet_facing:
-        contexts = [c for c in contexts if c["is_exposed"]]
-    elif critical:
-        contexts = [c for c in contexts if c["is_critical"]]
-    else:
-        # Default: show all three
-        contexts = data["contexts"]
-    
-    for ctx in contexts:
-        lines.append(f"{ctx['name']}:")
-        lines.append(f"  Decision: {ctx['decision']}")
-        lines.append(f"  SLA: {ctx['sla']}")
-        lines.append(f"  {ctx['details']}")
-        lines.append("")
-    
-    # Summary
-    decisions = [c["decision"].replace("**", "") for c in contexts]
-    if internet_facing:
-        lines.append(f"Summary: Internet: {decisions[0] if decisions else 'N/A'}")
-    elif critical:
-        lines.append(f"Summary: Critical: {decisions[0] if decisions else 'N/A'}")
-    else:
-        lines.append(f"Summary: Internet: {decisions[0] if len(decisions) > 0 else 'N/A'} | Local: {decisions[1] if len(decisions) > 1 else 'N/A'} | Critical: {decisions[2] if len(decisions) > 2 else 'N/A'}")
-    lines.append("")
-    
-    # Links
-    links = data.get("links", {})
-    lines.append("Links:")
-    lines.append(f"- CVE Details: {links.get('cve_details', '')}")
-    lines.append(f"- OpenCVE: {links.get('opencve', '')}")
-    lines.append("")
-    lines.append("Choose the appropriate response based on your system context.")
-    
-    return "\n".join(lines)
-
 
 def format_text_filtered(data: dict, internet_facing: bool = False, critical: bool = False, local: bool = False) -> str:
     """Format CVE data as plain text with filtered contexts."""

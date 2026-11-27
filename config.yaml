@@ -1,0 +1,13 @@
+# CVE Bot Configuration
+
+# SLA mapping for decision levels
+sla_mapping:
+  Act: "24-48 hours (Emergency)"
+  Attend: "3-7 days (Urgent)"
+  Track*: "14-30 days (Monitor)"
+  Track: "Regular patch cycle"
+
+# Critical subnets (for context evaluation)
+critical_subnets:
+  - "10.10.1.0/24"
+  - "192.168.100.5"

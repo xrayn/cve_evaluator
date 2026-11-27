@@ -7,7 +7,7 @@ from mautrix.types import TextMessageEventContent, MessageType, Format
 from maubot.handlers import command
 
 # Import core evaluation logic
-from .cve_evaluator import evaluate_cve
+from .cve_evaluator import evaluate_cve, set_sla_mapping
 
 
 class CVEBot(Plugin):
@@ -16,6 +16,14 @@ class CVEBot(Plugin):
     async def start(self) -> None:
         """Called when the bot starts."""
         self.log.info("CVE Bot started")
+        
+        # Load SLA mapping from config
+        if self.config:
+            sla_mapping = self.config.get("sla_mapping", {})
+            if sla_mapping:
+                self.log.info("Loading SLA mapping from config")
+                set_sla_mapping(sla_mapping)
+                self.log.info(f"Loaded {len(sla_mapping)} SLA entries")
     
     async def stop(self) -> None:
         """Called when the bot stops."""
