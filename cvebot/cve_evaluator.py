@@ -1073,36 +1073,39 @@ def main():
     # Output based on format
     output_format = args.format
     
+    # Build filtered data if context selection is requested
+    filtered_data = result["data"]
+    if args.internet_facing:
+        filtered_data = {
+            **result["data"],
+            "contexts": [c for c in result["data"]["contexts"] if c["is_exposed"]]
+        }
+    elif args.critical:
+        filtered_data = {
+            **result["data"],
+            "contexts": [c for c in result["data"]["contexts"] if c["is_critical"]]
+        }
+    elif args.local:
+        filtered_data = {
+            **result["data"],
+            "contexts": [c for c in result["data"]["contexts"] if not c["is_exposed"] and not c["is_critical"]]
+        }
+    
     if output_format == "text":
-        # For text format, we can filter contexts
         if args.internet_facing:
-            filtered_data = {
-                **result["data"],
-                "contexts": [c for c in result["data"]["contexts"] if c["is_exposed"]]
-            }
             print(format_text_filtered(filtered_data, internet_facing=True))
         elif args.critical:
-            filtered_data = {
-                **result["data"],
-                "contexts": [c for c in result["data"]["contexts"] if c["is_critical"]]
-            }
             print(format_text_filtered(filtered_data, critical=True))
         elif args.local:
-            filtered_data = {
-                **result["data"],
-                "contexts": [c for c in result["data"]["contexts"] if not c["is_exposed"] and not c["is_critical"]]
-            }
             print(format_text_filtered(filtered_data, local=True))
         else:
             print(result["text"])
     elif output_format == "html":
-        # For HTML format, show all but highlight the selected context
-        print(result["html"])
+        print(format_html(filtered_data))
     elif output_format == "markdown":
-        # For Markdown format, show all but highlight the selected context
-        print(result["markdown"])
+        print(format_markdown(filtered_data))
     elif output_format == "json":
-        print(result["json"])
+        print(format_json(filtered_data))
 
 
 if __name__ == "__main__":
