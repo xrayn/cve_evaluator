@@ -932,6 +932,85 @@ def format_text_filtered(data: dict, internet_facing: bool = False, critical: bo
     return "\n".join(lines)
 
 
+def format_text_filtered(data: dict, internet_facing: bool = False, critical: bool = False, local: bool = False) -> str:
+    """Format CVE data as plain text with filtered contexts."""
+    lines = []
+    
+    # Header
+    lines.append(f"CVE Evaluation for {data['cve_id']}")
+    
+    # CVE Details
+    lines.append("")
+    lines.append("CVE Details:")
+    parts = []
+    details = data.get("cve_details", {})
+    
+    if "exploitation" in details:
+        parts.append(f"Exploitation: {details['exploitation']}")
+    if "automatable" in details:
+        parts.append(f"Automatable: {details['automatable']}")
+    if "impact" in details:
+        parts.append(f"Impact: {details['impact']}")
+    if "cvss" in details:
+        cvss = details["cvss"]
+        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
+    if "epss" in details:
+        epss = details["epss"]
+        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
+    
+    lines.append(" | ".join(parts) if parts else "No details available")
+    
+    # Summary and affected
+    if data.get("summary"):
+        lines.append(f"Summary: {data['summary'][:800]}...")
+    if data.get("affected"):
+        lines.append(f"Affected: {', '.join(data['affected'])}")
+    
+    # Context evaluations - filter based on flags
+    lines.append("")
+    lines.append("Context-Based Evaluations:")
+    
+    contexts = data["contexts"]
+    if internet_facing:
+        contexts = [c for c in contexts if c["is_exposed"]]
+    elif critical:
+        contexts = [c for c in contexts if c["is_critical"]]
+    elif local:
+        contexts = [c for c in contexts if not c["is_exposed"] and not c["is_critical"]]
+    else:
+        # Default: show all three
+        contexts = data["contexts"]
+    
+    for ctx in contexts:
+        lines.append(f"{ctx['name']}:")
+        lines.append(f"  Decision: {ctx['decision']}")
+        lines.append(f"  SLA: {ctx['sla']}")
+        lines.append(f"  {ctx['details']}")
+        lines.append("")
+    
+    # Summary
+    decisions = [c["decision"].replace("**", "") for c in contexts]
+    if internet_facing:
+        lines.append(f"Summary: Internet: {decisions[0] if decisions else 'N/A'}")
+    elif critical:
+        lines.append(f"Summary: Critical: {decisions[0] if decisions else 'N/A'}")
+    elif local:
+        lines.append(f"Summary: Local: {decisions[0] if decisions else 'N/A'}")
+    else:
+        lines.append(f"Summary: Internet: {decisions[0] if len(decisions) > 0 else 'N/A'} | Local: {decisions[1] if len(decisions) > 1 else 'N/A'} | Critical: {decisions[2] if len(decisions) > 2 else 'N/A'}")
+    lines.append("")
+    
+    # Links
+    links = data.get("links", {})
+    lines.append("Links:")
+    lines.append(f"- CVE Details: {links.get('cve_details', '')}")
+    lines.append(f"- OpenCVE: {links.get('opencve', '')}")
+    lines.append("")
+    lines.append("Choose the appropriate response based on your system context.")
+    
+    return "\n".join(lines)
+
+
 def main():
     """Main function for command-line usage."""
     import sys
@@ -960,6 +1039,11 @@ def main():
         "-c", "--critical",
         action="store_true",
         help="Evaluate as critical system (only show Critical System context)"
+    )
+    parser.add_argument(
+        "-l", "--local",
+        action="store_true",
+        help="Evaluate as local system (only show Local System context)"
     )
     parser.add_argument(
         "-a", "--all-contexts",
@@ -1003,6 +1087,12 @@ def main():
                 "contexts": [c for c in result["data"]["contexts"] if c["is_critical"]]
             }
             print(format_text_filtered(filtered_data, critical=True))
+        elif args.local:
+            filtered_data = {
+                **result["data"],
+                "contexts": [c for c in result["data"]["contexts"] if not c["is_exposed"] and not c["is_critical"]]
+            }
+            print(format_text_filtered(filtered_data, local=True))
         else:
             print(result["text"])
     elif output_format == "html":
