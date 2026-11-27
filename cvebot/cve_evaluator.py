@@ -301,6 +301,20 @@ def set_sla_mapping(mapping: dict) -> None:
     sla_config.update(mapping)
 
 
+# Global critical subnets list
+CRITICAL_SUBNETS = []
+
+def set_critical_subnets(subnets: list[str]) -> None:
+    """Set critical subnets from config."""
+    global CRITICAL_SUBNETS
+    CRITICAL_SUBNETS = subnets.copy()
+
+
+def get_critical_subnets() -> list[str]:
+    """Get critical subnets."""
+    return CRITICAL_SUBNETS.copy()
+
+
 def is_ip_in_networks(ip_str: str, networks: list[str]) -> bool:
     """Check if an IP is within the defined networks."""
     try:
@@ -313,13 +327,13 @@ def is_ip_in_networks(ip_str: str, networks: list[str]) -> bool:
         return False
 
 
-def is_ip_internet_exposed(ip_str: str, extra_exposed: list[str]) -> bool:
+def is_ip_internet_exposed(ip_str: str) -> bool:
     """Automatically detect if a system is exposed to the internet based on its IP."""
     try:
         ip_obj = ipaddress.ip_address(ip_str.strip())
         if ip_obj.is_global:
             return True
-        return is_ip_in_networks(ip_str, extra_exposed)
+        return is_ip_in_networks(ip_str, get_critical_subnets())
     except ValueError:
         return False
 
@@ -1002,6 +1016,14 @@ def main():
         help="Evaluate as local system (only show Local System context)"
     )
     parser.add_argument(
+        "-s", "--subnet",
+        help="Specify subnet/CIDR for critical system detection (e.g., 10.10.1.0/24)"
+    )
+    parser.add_argument(
+        "--ip",
+        help="Specify IP address for automatic exposure detection"
+    )
+    parser.add_argument(
         "-a", "--all-contexts",
         action="store_true",
         help="Show all three context evaluations"
@@ -1013,6 +1035,23 @@ def main():
     )
     
     args = parser.parse_args()
+    
+    # Set critical subnets from CLI or default
+    if args.subnet:
+        set_critical_subnets([args.subnet])
+    
+    # Load critical subnets from config if available
+    try:
+        import yaml
+        try:
+            with open('config.yaml', 'r') as f:
+                config = yaml.safe_load(f)
+                if config and 'critical_subnets' in config:
+                    set_critical_subnets(config['critical_subnets'])
+        except FileNotFoundError:
+            pass
+    except ImportError:
+        pass
     
     if not args.cve_id:
         parser.print_help()

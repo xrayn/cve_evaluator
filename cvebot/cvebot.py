@@ -7,7 +7,7 @@ from mautrix.types import TextMessageEventContent, MessageType, Format
 from maubot.handlers import command
 
 # Import core evaluation logic
-from .cve_evaluator import evaluate_cve, set_sla_mapping
+from .cve_evaluator import evaluate_cve, set_sla_mapping, set_critical_subnets
 
 
 class CVEBot(Plugin):
@@ -24,6 +24,13 @@ class CVEBot(Plugin):
                 self.log.info("Loading SLA mapping from config")
                 set_sla_mapping(sla_mapping)
                 self.log.info(f"Loaded {len(sla_mapping)} SLA entries")
+            
+            # Load critical subnets from config
+            critical_subnets = self.config.get("critical_subnets", [])
+            if critical_subnets:
+                self.log.info("Loading critical subnets from config")
+                set_critical_subnets(critical_subnets)
+                self.log.info(f"Loaded {len(critical_subnets)} critical subnets")
     
     async def stop(self) -> None:
         """Called when the bot stops."""
