@@ -304,6 +304,7 @@ def set_sla_mapping(mapping: dict) -> None:
 # Global critical subnets list
 CRITICAL_SUBNETS = []
 
+
 def set_critical_subnets(subnets: list[str]) -> None:
     """Set critical subnets from config."""
     global CRITICAL_SUBNETS
@@ -331,9 +332,9 @@ def is_ip_internet_exposed(ip_str: str) -> bool:
     """Automatically detect if a system is exposed to the internet based on its IP."""
     try:
         ip_obj = ipaddress.ip_address(ip_str.strip())
-        if ip_obj.is_global:
-            return True
-        return is_ip_in_networks(ip_str, get_critical_subnets())
+        # Only public/ global IPs are considered internet-exposed
+        # Critical subnets are handled separately (not internet-exposed)
+        return ip_obj.is_global
     except ValueError:
         return False
 
@@ -639,8 +640,15 @@ def format_html(data: dict) -> str:
     
     # Summary
     decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    lines.append(f'<p><b>Summary:</b> Internet: <b>{escape_html(decisions[0])}</b> | '
-                 f'Local: <b>{escape_html(decisions[1])}</b> | Critical: <b>{escape_html(decisions[2])}</b></p>')
+    # Build summary based on available contexts
+    summary_parts = []
+    if len(decisions) >= 1:
+        summary_parts.append(f"Internet: <b>{escape_html(decisions[0])}</b>")
+    if len(decisions) >= 2:
+        summary_parts.append(f"Local: <b>{escape_html(decisions[1])}</b>")
+    if len(decisions) >= 3:
+        summary_parts.append(f"Critical: <b>{escape_html(decisions[2])}</b>")
+    lines.append(f'<p><b>Summary:</b> {(" | ").join(summary_parts)}</p>')
     
     # Links
     links = data.get("links", {})
@@ -702,7 +710,15 @@ def format_text(data: dict) -> str:
     
     # Summary
     decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    lines.append(f"Summary: Internet: {decisions[0]} | Local: {decisions[1]} | Critical: {decisions[2]}")
+    # Build summary based on available contexts
+    summary_parts = []
+    if len(decisions) >= 1:
+        summary_parts.append(f"Internet: {decisions[0]}")
+    if len(decisions) >= 2:
+        summary_parts.append(f"Local: {decisions[1]}")
+    if len(decisions) >= 3:
+        summary_parts.append(f"Critical: {decisions[2]}")
+    lines.append(f"Summary: {(' | ').join(summary_parts)}")
     lines.append("")
     
     # Links
@@ -967,7 +983,18 @@ def format_text_filtered(data: dict, internet_facing: bool = False, critical: bo
     elif local:
         lines.append(f"Summary: Local: {decisions[0] if decisions else 'N/A'}")
     else:
-        lines.append(f"Summary: Internet: {decisions[0] if len(decisions) > 0 else 'N/A'} | Local: {decisions[1] if len(decisions) > 1 else 'N/A'} | Critical: {decisions[2] if len(decisions) > 2 else 'N/A'}")
+        # Build summary based on available contexts
+        summary_parts = []
+        for i, ctx in enumerate(contexts):
+            ctx_name = ctx["name"]
+            decision = decisions[i] if i < len(decisions) else 'N/A'
+            if "Internet" in ctx_name:
+                summary_parts.append(f"Internet: {decision}")
+            elif "Local" in ctx_name:
+                summary_parts.append(f"Local: {decision}")
+            elif "Critical" in ctx_name:
+                summary_parts.append(f"Critical: {decision}")
+        lines.append(f"Summary: {' | '.join(summary_parts)}")
     lines.append("")
     
     # Links
@@ -1036,6 +1063,11 @@ def main():
     
     args = parser.parse_args()
     
+    if not args.cve_id:
+        parser.print_help()
+        print("\nError: CVE ID is required")
+        sys.exit(1)
+    
     # Set critical subnets from CLI or default
     if args.subnet:
         set_critical_subnets([args.subnet])
@@ -1053,11 +1085,6 @@ def main():
     except ImportError:
         pass
     
-    if not args.cve_id:
-        parser.print_help()
-        print("\nError: CVE ID is required")
-        sys.exit(1)
-    
     # Evaluate the CVE
     result = evaluate_cve(args.cve_id)
     
@@ -1065,27 +1092,59 @@ def main():
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
     
-    # Output based on format
-    output_format = args.format
-    
     # Build filtered data if context selection is requested
     filtered_data = result["data"]
-    if args.internet_facing:
+    output_format = args.format
+    
+    # If --ip is specified, calculate is_exposed and is_critical based on that IP
+    if args.ip:
+        ip = args.ip.strip()
+        is_exposed = is_ip_internet_exposed(ip)
+        # For critical, check if IP is in critical_subnets
+        is_critical = False
+        for subnet in get_critical_subnets():
+            try:
+                if is_ip_in_networks(ip, [subnet]):
+                    is_critical = True
+                    break
+            except ValueError:
+                pass
+        
+        # Rebuild contexts with the calculated values
+        contexts = result["data"]["contexts"]
+        new_contexts = []
+        for ctx in contexts:
+            ctx_name = ctx["name"]
+            # Match context by emoji prefix
+            if ctx_name.startswith("🌐") and is_exposed:
+                new_contexts.append(ctx)
+            elif ctx_name.startswith("⚠️") and is_critical:
+                new_contexts.append(ctx)
+            elif ctx_name.startswith("🏠") and not is_exposed and not is_critical:
+                new_contexts.append(ctx)
+        
         filtered_data = {
             **result["data"],
-            "contexts": [c for c in result["data"]["contexts"] if c["is_exposed"]]
+            "contexts": new_contexts
+        }
+    
+    if args.internet_facing:
+        filtered_data = {
+            **filtered_data,
+            "contexts": [c for c in filtered_data["contexts"] if c["is_exposed"]]
         }
     elif args.critical:
         filtered_data = {
-            **result["data"],
-            "contexts": [c for c in result["data"]["contexts"] if c["is_critical"]]
+            **filtered_data,
+            "contexts": [c for c in filtered_data["contexts"] if c["is_critical"]]
         }
     elif args.local:
         filtered_data = {
-            **result["data"],
-            "contexts": [c for c in result["data"]["contexts"] if not c["is_exposed"] and not c["is_critical"]]
+            **filtered_data,
+            "contexts": [c for c in filtered_data["contexts"] if not c["is_exposed"] and not c["is_critical"]]
         }
     
+    # Build the formatted output
     if output_format == "text":
         if args.internet_facing:
             print(format_text_filtered(filtered_data, internet_facing=True))
@@ -1093,6 +1152,39 @@ def main():
             print(format_text_filtered(filtered_data, critical=True))
         elif args.local:
             print(format_text_filtered(filtered_data, local=True))
+        elif args.ip:
+            # If --ip was specified, use the filtered data
+            # Calculate is_exposed and is_critical from the IP
+            ip = args.ip.strip()
+            is_exposed = is_ip_internet_exposed(ip)
+            is_critical = False
+            for subnet in get_critical_subnets():
+                try:
+                    if is_ip_in_networks(ip, [subnet]):
+                        is_critical = True
+                        break
+                except ValueError:
+                    pass
+            
+            # Determine context name based on is_exposed and is_critical
+            ctx_name = "🏠 Local System"
+            if is_exposed:
+                ctx_name = "🌐 Internet-Exposed"
+            elif is_critical:
+                ctx_name = "⚠️ Critical System"
+            
+            # Find the matching context
+            ctx = None
+            for c in filtered_data["contexts"]:
+                if c["name"] == ctx_name:
+                    ctx = c
+                    break
+            
+            if ctx:
+                # Use format_text_filtered with the matching context
+                print(format_text_filtered(filtered_data, local=(not is_exposed and not is_critical)))
+            else:
+                print("No matching context found for the specified IP.")
         else:
             print(result["text"])
     elif output_format == "html":
