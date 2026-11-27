@@ -854,51 +854,92 @@ def evaluate_cve(cve_id: str) -> dict:
 
 
 # =============================================================================
-# CLI ENTRY POINT
+# COMMAND LINE INTERFACE
 # =============================================================================
 
 def main():
     """Main function for command-line usage."""
     import sys
+    import argparse
     
-    if len(sys.argv) < 2:
-        print("Usage: python3 cve_evaluator.py <CVE-ID>")
-        print("Example: python3 cve_evaluator.py CVE-2026-4738")
+    parser = argparse.ArgumentParser(
+        description="CVE Evaluator - Get CVE information with context-based evaluation"
+    )
+    parser.add_argument(
+        "cve_id",
+        nargs="?",
+        help="CVE identifier (e.g., CVE-2026-4738)"
+    )
+    parser.add_argument(
+        "-f", "--format",
+        choices=["html", "text", "markdown", "json"],
+        default="text",
+        help="Output format (default: text)"
+    )
+    parser.add_argument(
+        "-i", "--internet-facing",
+        action="store_true",
+        help="Evaluate as internet-facing system (only show Internet-Exposed context)"
+    )
+    parser.add_argument(
+        "-c", "--critical",
+        action="store_true",
+        help="Evaluate as critical system (only show Critical System context)"
+    )
+    parser.add_argument(
+        "-a", "--all-contexts",
+        action="store_true",
+        help="Show all three context evaluations"
+    )
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Show verbose output"
+    )
+    
+    args = parser.parse_args()
+    
+    if not args.cve_id:
+        parser.print_help()
+        print("\nError: CVE ID is required")
         sys.exit(1)
-    
-    cve_id = sys.argv[1]
     
     # Evaluate the CVE
-    result = evaluate_cve(cve_id)
+    result = evaluate_cve(args.cve_id)
     
     if "error" in result:
-        print(f"Error: {result['error']}")
+        print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
     
-    # Print formatted outputs
-    print("=" * 60)
-    print("PLAIN TEXT OUTPUT")
-    print("=" * 60)
-    print(result["text"])
-    print()
+    # Output based on format
+    output_format = args.format
+    if output_format == "text":
+        print(result["text"])
+    elif output_format == "html":
+        print(result["html"])
+    elif output_format == "markdown":
+        print(result["markdown"])
+    elif output_format == "json":
+        print(result["json"])
     
-    print("=" * 60)
-    print("MARKDOWN OUTPUT")
-    print("=" * 60)
-    print(result["markdown"])
-    print()
-    
-    print("=" * 60)
-    print("HTML OUTPUT")
-    print("=" * 60)
-    print(result["html"])
-    print()
-    
-    print("=" * 60)
-    print("JSON OUTPUT")
-    print("=" * 60)
-    print(result["json"])
-    print()
+    # Show all contexts if requested
+    if args.all_contexts and "data" in result:
+        data = result["data"]
+        print("\n" + "=" * 60)
+        print("ALL CONTEXT EVALUATIONS")
+        print("=" * 60)
+        for ctx in data["contexts"]:
+            status = ""
+            if args.internet_facing and ctx["is_exposed"]:
+                status = " [INTERNET-FACING]"
+            elif args.critical and ctx["is_critical"]:
+                status = " [CRITICAL]"
+            elif not args.internet_facing and not args.critical:
+                status = f" [{'Internet' if ctx['is_exposed'] else 'Local' if not ctx['is_critical'] else 'Critical'}]"
+            print(f"\n{ctx['name']}{status}:")
+            print(f"  Decision: {ctx['decision']}")
+            print(f"  SLA: {ctx['sla']}")
+            print(f"  {ctx['details']}")
 
 
 if __name__ == "__main__":
