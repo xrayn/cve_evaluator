@@ -610,6 +610,8 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
     ]
     
     results = []
+    sla_mapping = get_sla_mapping()
+    
     for context_name, is_critical, is_exposed in contexts:
         if ssvc_data:
             eval_result = evaluate_ssvc(ssvc_data, is_critical, is_exposed)
@@ -617,9 +619,11 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
             # Use CVSS vector data for more nuanced fallback evaluation
             eval_result = evaluate_cvss_fallback(cvss_info, is_critical, is_exposed)
         
+        decision = eval_result["decision"]
         results.append({
             "name": context_name,
-            "decision": eval_result["decision"],
+            "decision": decision,
+            "sla": sla_mapping.get(decision, "Unknown SLA"),
             "exploitation": eval_result["exploitation"],
             "automatable": eval_result["automatable"],
             "technical_impact": eval_result["technical_impact"],
