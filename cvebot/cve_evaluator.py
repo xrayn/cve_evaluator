@@ -216,13 +216,23 @@ def get_epss_score(cve_id: str) -> dict | None:
 def get_cvss_score(cve_data: dict) -> dict | None:
     """
     Extract CVSS score from CVE data.
+    Checks both CNA and ADP containers for CVSS metrics.
     
     Returns:
-        Dictionary with 'score', 'version', and 'classification' or None if not found
+        Dictionary with 'score', 'version', 'classification', and 'vector_string' or None if not found
     """
     containers = cve_data.get("containers", {})
+    
+    # Check CNA container first
     cna = containers.get("cna", {})
     metrics = cna.get("metrics", [])
+    
+    # Also check ADP containers (some CVEs have CVSS only in ADP)
+    adp_list = containers.get("adp", [])
+    for adp in adp_list:
+        adp_metrics = adp.get("metrics", [])
+        if adp_metrics:
+            metrics = metrics + adp_metrics
     
     for metric in metrics:
         # Try CVSS v4 first, then v3.1, then v3.0
@@ -232,10 +242,12 @@ def get_cvss_score(cve_data: dict) -> dict | None:
                 version_num = version.replace("cvssV", "").replace("_", ".")
                 base_score = score.get("baseScore", 0)
                 classification = get_cvss_classification(base_score)
+                vector_string = score.get("vectorString", "")
                 return {
                     "score": base_score,
                     "version": f"({version_num})",
-                    "classification": classification
+                    "classification": classification,
+                    "vector_string": vector_string
                 }
     
     return None
@@ -253,6 +265,74 @@ def get_cvss_classification(score: float) -> str:
         return "High"
     else:
         return "Critical"
+
+
+def parse_cvss_vector(vector_string: str) -> dict:
+    """
+    Parse CVSS vector string into components.
+    
+    Example: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    
+    Returns dict with components like:
+    {
+        "AV": "N",  # Attack Vector: Network
+        "AC": "L",  # Attack Complexity: Low
+        "PR": "N",  # Privileges Required: None
+        "UI": "N",  # User Interaction: None
+        "S": "U",   # Scope: Unchanged
+        "C": "H",   # Confidentiality: High
+        "I": "H",   # Integrity: High
+        "A": "H",   # Availability: High
+    }
+    """
+    components = {}
+    if not vector_string:
+        return components
+    
+    # Split by "/" and parse each component
+    parts = vector_string.split("/")
+    for part in parts:
+        if ":" in part:
+            key, value = part.split(":", 1)
+            components[key] = value
+    
+    return components
+
+
+def is_cvss_remote_exploitable(cvss_data: dict | None) -> bool:
+    """
+    Check if CVE is remotely exploitable based on CVSS Attack Vector.
+    
+    AV:N (Network) or AV:A (Adjacent) = remotely exploitable
+    AV:L (Local) or AV:P (Physical) = local access required
+    """
+    if not cvss_data:
+        return False
+    
+    vector = cvss_data.get("vector_string", "")
+    components = parse_cvss_vector(vector)
+    attack_vector = components.get("AV", "")
+    
+    return attack_vector in ["N", "A"]
+
+
+def is_cvss_easy_exploit(cvss_data: dict | None) -> bool:
+    """
+    Check if CVE is easy to exploit based on CVSS metrics.
+    
+    Easy = Low Attack Complexity + No Privileges + No User Interaction
+    """
+    if not cvss_data:
+        return False
+    
+    vector = cvss_data.get("vector_string", "")
+    components = parse_cvss_vector(vector)
+    
+    ac = components.get("AC", "")  # Attack Complexity
+    pr = components.get("PR", "")  # Privileges Required
+    ui = components.get("UI", "")  # User Interaction
+    
+    return ac == "L" and pr == "N" and ui == "N"
 
 
 # =============================================================================
@@ -339,7 +419,7 @@ def is_ip_internet_exposed(ip_str: str) -> bool:
         return False
 
 
-def evaluate_ssvc(ssvc: dict | None, is_critical: bool, is_exposed: bool) -> tuple[str, str]:
+def evaluate_ssvc(ssvc: dict | None, is_critical: bool, is_exposed: bool) -> dict:
     """
     Derives the action decision from the SSVC matrix.
     
@@ -349,7 +429,7 @@ def evaluate_ssvc(ssvc: dict | None, is_critical: bool, is_exposed: bool) -> tup
         is_exposed: Whether the system is internet-exposed
     
     Returns:
-        Tuple of (decision, details)
+        Dictionary with decision and raw SSVC values
     """
     if not ssvc:
         # Conservative fallback for unassessed CVEs
@@ -364,71 +444,100 @@ def evaluate_ssvc(ssvc: dict | None, is_critical: bool, is_exposed: bool) -> tup
     # Decision logic based on SSVC matrix
     if exp == "active":
         if impact == "total":
-            return (
-                ("Act" if high_impact else "Attend"),
-                f"Exploitation: active | Auto: {auto} | Impact: {impact}"
-            )
-        return (
-            ("Act" if high_impact else "Attend") if auto == "yes" else ("Attend" if high_impact else "Track*"),
-            f"Exploitation: active | Auto: {auto} | Impact: {impact}"
-        )
-    
-    if exp == "poc":
+            decision = "Act" if high_impact else "Attend"
+        elif auto == "yes":
+            decision = "Act" if high_impact else "Attend"
+        else:
+            decision = "Attend" if high_impact else "Track*"
+    elif exp == "poc":
         if impact == "total" and auto == "yes":
-            return (
-                "Act" if high_impact else "Attend",
-                f"Exploitation: poc | Auto: {auto} | Impact: {impact}"
-            )
-        if impact == "total" and auto == "no":
-            return (
-                "Attend" if high_impact else "Track*",
-                f"Exploitation: poc | Auto: {auto} | Impact: {impact}"
-            )
-        return (
-            "Attend" if (high_impact and auto == "yes") else "Track*",
-            f"Exploitation: poc | Auto: {auto} | Impact: {impact}"
-        )
-    
-    if impact == "total":
+            decision = "Act" if high_impact else "Attend"
+        elif impact == "total" and auto == "no":
+            decision = "Attend" if high_impact else "Track*"
+        elif high_impact and auto == "yes":
+            decision = "Attend"
+        else:
+            decision = "Track*"
+    elif impact == "total":
         if auto == "yes":
-            return (
-                "Attend" if high_impact else "Track*",
-                f"Exploitation: {exp} | Auto: {auto} | Impact: {impact}"
-            )
-        return (
-            "Track*" if high_impact else "Track",
-            f"Exploitation: {exp} | Auto: {auto} | Impact: {impact}"
-        )
+            decision = "Attend" if high_impact else "Track*"
+        else:
+            decision = "Track*" if high_impact else "Track"
+    else:
+        decision = "Track"
     
-    return (
-        "Track",
-        f"Exploitation: {exp} | Auto: {auto} | Impact: {impact}"
-    )
+    return {
+        "decision": decision,
+        "exploitation": exp,
+        "automatable": auto,
+        "technical_impact": impact,
+    }
 
 
-def parse_cvss(cvss_str: str) -> float:
-    """Parse CVSS value from string."""
-    try:
-        return float(str(cvss_str).strip().replace(",", "."))
-    except ValueError:
-        return 0.0
-
-
-def evaluate_cvss_fallback(cvss: float, is_critical: bool, is_exposed: bool) -> tuple[str, str]:
+def evaluate_cvss_fallback(cvss_data: dict | None, is_critical: bool, is_exposed: bool) -> dict:
     """
-    Evaluate without CVE number, based on CVSS score and asset context.
+    Evaluate without SSVC data, based on CVSS vector components and asset context.
+    
+    Uses Attack Vector, Attack Complexity, Privileges Required, and User Interaction
+    to make a more nuanced decision than score alone.
     """
+    if not cvss_data:
+        return {
+            "decision": "Track",
+            "exploitation": "unknown",
+            "automatable": "unknown",
+            "technical_impact": "unknown",
+            "cvss_fallback": 0.0,
+            "is_remote": False,
+        }
+    
+    score = cvss_data.get("score", 0.0)
+    is_remote = is_cvss_remote_exploitable(cvss_data)
+    is_easy_exploit = is_cvss_easy_exploit(cvss_data)
+    
     high_impact = is_critical or is_exposed
     
-    if cvss >= 9.0:
+    # Calculate risk score based on CVSS components
+    risk_score = score
+    if is_remote:
+        risk_score += 1.0  # Bonus for remote exploitability
+    if is_easy_exploit:
+        risk_score += 0.5  # Bonus for easy exploitation
+    
+    # Determine decision based on risk score and context
+    if risk_score >= 10.0 or (is_remote and is_easy_exploit and score >= 9.0):
+        # Critical risk: remote + easy + high score
         decision = "Attend" if high_impact else "Track*"
-    elif cvss >= 7.0:
+    elif risk_score >= 8.0 or (is_remote and score >= 7.0):
+        # High risk: remote exploitable or high risk score
+        decision = "Track*" if high_impact else "Track"
+    elif score >= 9.0:
+        # High score but not remote/easy
         decision = "Track*" if high_impact else "Track"
     else:
         decision = "Track"
     
-    details = f"No CVE -> CVSS fallback ({cvss:.1f})"
-    return decision, details
+    # Estimate technical impact based on CVSS impact subscores
+    components = parse_cvss_vector(cvss_data.get("vector_string", ""))
+    c_val = components.get("C", "")  # Confidentiality impact
+    i_val = components.get("I", "")  # Integrity impact
+    a_val = components.get("A", "")  # Availability impact
+    
+    if c_val == "H" or i_val == "H" or a_val == "H":
+        technical_impact = "total"
+    elif c_val in ["L", "H"] or i_val in ["L", "H"] or a_val in ["L", "H"]:
+        technical_impact = "partial"
+    else:
+        technical_impact = "none"
+    
+    return {
+        "decision": decision,
+        "exploitation": "status unknown",
+        "automatable": "yes" if is_easy_exploit else "no",
+        "technical_impact": technical_impact,
+        "cvss_fallback": score,
+        "is_remote": is_remote,
+    }
 
 
 def escape_html(text: str) -> str:
@@ -491,38 +600,40 @@ def build_cve_data(cve_id: str, ssvc_data: dict | None, cvss_info: dict | None,
         cve_data: Full CVE details
     
     Returns:
-        Structured dictionary with all CVE data
+        Structured dictionary with all CVE data (pure data, no formatted text)
     """
     # Build context evaluations
     contexts = [
-        ("🌐 Internet-Exposed", False, True),
-        ("🏠 Local System", False, False),
-        ("⚠️ Critical System", True, False),
+        ("Internet-Exposed", False, True),
+        ("Local System", False, False),
+        ("Critical System", True, False),
     ]
     
     results = []
     for context_name, is_critical, is_exposed in contexts:
         if ssvc_data:
-            decision, details = evaluate_ssvc(ssvc_data, is_critical, is_exposed)
+            eval_result = evaluate_ssvc(ssvc_data, is_critical, is_exposed)
         else:
-            decision, details = evaluate_cvss_fallback(0.0, is_critical, is_exposed)
+            # Use CVSS vector data for more nuanced fallback evaluation
+            eval_result = evaluate_cvss_fallback(cvss_info, is_critical, is_exposed)
         
-        sla = get_sla_mapping().get(decision, "Unknown SLA")
         results.append({
             "name": context_name,
-            "decision": decision,
-            "sla": sla,
-            "details": details,
+            "decision": eval_result["decision"],
+            "exploitation": eval_result["exploitation"],
+            "automatable": eval_result["automatable"],
+            "technical_impact": eval_result["technical_impact"],
             "is_critical": is_critical,
             "is_exposed": is_exposed,
+            "is_remote": eval_result.get("is_remote", False),
         })
     
-    # Build CVE details section
+    # Build CVE details section with raw SSVC values
     cve_details = {}
     if ssvc_data:
-        cve_details["exploitation"] = ssvc_data.get("exploitation", "Unknown").upper()
-        cve_details["automatable"] = ssvc_data.get("automatable", "Unknown").upper()
-        cve_details["impact"] = ssvc_data.get("technical impact", "Unknown").upper()
+        cve_details["exploitation"] = ssvc_data.get("exploitation", "unknown")
+        cve_details["automatable"] = ssvc_data.get("automatable", "no")
+        cve_details["technical_impact"] = ssvc_data.get("technical impact", "partial")
     
     if cvss_info:
         cve_details["cvss"] = {
@@ -578,9 +689,64 @@ def get_classification_color(classification: str) -> str:
     return colors.get(classification, "#607d8b")
 
 
+# Context emoji mapping
+CONTEXT_EMOJIS = {
+    "Internet-Exposed": "🌐",
+    "Local System": "🏠",
+    "Critical System": "⚠️",
+}
+
+
+def _get_context_display_name(name: str) -> str:
+    """Get display name with emoji for context."""
+    emoji = CONTEXT_EMOJIS.get(name, "")
+    if emoji:
+        return f"{emoji} {name}"
+    return name
+
+
+def _build_details_line(details: dict) -> list[str]:
+    """Build details line parts from raw CVE data."""
+    parts = []
+    
+    if "exploitation" in details:
+        parts.append(f"Exploitation: {details['exploitation']}")
+    if "automatable" in details:
+        parts.append(f"Automatable: {details['automatable']}")
+    if "technical_impact" in details:
+        parts.append(f"Impact: {details['technical_impact']}")
+    if "cvss" in details:
+        cvss = details["cvss"]
+        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
+    if "epss" in details:
+        epss = details["epss"]
+        parts.append(f"EPSS: {epss['score']:.1f}% ({epss['percentile_desc']})")
+    
+    return parts
+
+
+def _build_context_details(ctx: dict) -> str:
+    """Build context details string from raw data."""
+    exploitation = ctx.get('exploitation', 'unknown')
+    automatable = ctx.get('automatable', 'unknown')
+    impact = ctx.get('technical_impact', 'unknown')
+    is_remote = ctx.get('is_remote', False)
+    
+    # Add remote indicator if applicable (for fallback evaluations)
+    if exploitation == "unknown" and is_remote:
+        return f"Remote: yes | Auto: {automatable} | Impact: {impact}"
+    elif exploitation == "unknown":
+        return f"Remote: no | Auto: {automatable} | Impact: {impact}"
+    elif exploitation == "status unknown":
+        return f"Exploitation: status unknown | Auto: {automatable} | Impact: {impact}"
+    else:
+        return f"Exploitation: {exploitation} | Auto: {automatable} | Impact: {impact}"
+
+
 def format_html(data: dict) -> str:
     """Format CVE data as HTML."""
     lines = []
+    sla_mapping = get_sla_mapping()
     
     # Header
     cve_id = escape_html(data["cve_id"])
@@ -590,26 +756,28 @@ def format_html(data: dict) -> str:
     lines.append('<h4>CVE Details</h4>')
     lines.append('<p style="margin: 5px 0;">')
     
-    parts = []
     details = data.get("cve_details", {})
+    parts = _build_details_line(details)
     
-    if "exploitation" in details:
-        parts.append(f"Exploitation: {escape_html(details['exploitation'])}")
-    if "automatable" in details:
-        parts.append(f"Automatable: {escape_html(details['automatable'])}")
-    if "impact" in details:
-        parts.append(f"Impact: {escape_html(details['impact'])}")
+    # Add CVSS and EPSS with styling
     if "cvss" in details:
         cvss = details["cvss"]
         cls = cvss["classification"]
         color = get_classification_color(cls)
-        parts.append(f"CVSS {escape_html(cvss['version'])}: {cvss['score']} "
-                     f'<span style="background: {color}; color: white; '
-                     f'padding: 2px 8px; border-radius: 3px;">{escape_html(cls)}</span>')
+        # Replace the plain CVSS part with styled version
+        for i, part in enumerate(parts):
+            if part.startswith(f"CVSS"):
+                parts[i] = f"CVSS {escape_html(cvss['version'])}: {cvss['score']} " \
+                           f'<span style="background: {color}; color: white; ' \
+                           f'padding: 2px 8px; border-radius: 3px;">{escape_html(cls)}</span>'
+    
     if "epss" in details:
         epss = details["epss"]
-        parts.append(f'<span style="background: #2196f3; color: white; padding: 2px 8px; '
-                     f'border-radius: 3px;">EPSS Exploit Likelihood (30d): {epss["score"]:.1f}% ({epss["percentile_desc"]})</span>')
+        # Replace the plain EPSS part with styled version
+        for i, part in enumerate(parts):
+            if part.startswith(f"EPSS:"):
+                parts[i] = f'<span style="background: #2196f3; color: white; padding: 2px 8px; ' \
+                           f'border-radius: 3px;">EPSS: {epss["score"]:.1f}% ({epss["percentile_desc"]})</span>'
     
     lines.append(" | ".join(parts) if parts else "No details available")
     lines.append('</p>')
@@ -622,33 +790,41 @@ def format_html(data: dict) -> str:
         affected = escape_html(", ".join(data["affected"]))
         lines.append(f'<p><b>Affected:</b> {affected}</p>')
     
+    # Check if this is a CVSS-based fallback evaluation (no SSVC data)
+    is_fallback = all(
+        ctx.get("exploitation") == "status unknown" for ctx in data.get("contexts", [])
+    )
+    
     # Context evaluations
-    lines.append('<h4>Context-Based Evaluations</h4>')
+    if is_fallback:
+        lines.append('<h4>Context-Based Evaluations (CVSS based, no SSVC data yet)</h4>')
+    else:
+        lines.append('<h4>Context-Based Evaluations</h4>')
     lines.append('<table>')
     lines.append('<tr><th>Context</th><th>Decision</th><th>SLA</th><th>Details</th></tr>')
     
     for ctx in data["contexts"]:
-        decision_clean = ctx["decision"].replace("**", "")
+        decision = ctx["decision"]
+        sla = sla_mapping.get(decision, "Unknown SLA")
+        ctx_details = _build_context_details(ctx)
+        display_name = _get_context_display_name(ctx["name"])
+        
         lines.append(f'<tr>')
-        lines.append(f'<td>{escape_html(ctx["name"])}</td>')
-        lines.append(f'<td><b>{escape_html(decision_clean)}</b></td>')
-        lines.append(f'<td>{escape_html(ctx["sla"])}</td>')
-        lines.append(f'<td>{escape_html(ctx["details"])}</td>')
+        lines.append(f'<td>{escape_html(display_name)}</td>')
+        lines.append(f'<td><b>{escape_html(decision)}</b></td>')
+        lines.append(f'<td>{escape_html(sla)}</td>')
+        lines.append(f'<td>{escape_html(ctx_details)}</td>')
         lines.append('</tr>')
     
     lines.append('</table>')
     
-    # Summary
-    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    # Build summary based on available contexts
-    summary_parts = []
-    if len(decisions) >= 1:
-        summary_parts.append(f"Internet: <b>{escape_html(decisions[0])}</b>")
-    if len(decisions) >= 2:
-        summary_parts.append(f"Local: <b>{escape_html(decisions[1])}</b>")
-    if len(decisions) >= 3:
-        summary_parts.append(f"Critical: <b>{escape_html(decisions[2])}</b>")
-    lines.append(f'<p><b>Summary:</b> {(" | ").join(summary_parts)}</p>')
+    # Summary with emoji
+    emoji_summary = []
+    for ctx in data["contexts"]:
+        display_name = _get_context_display_name(ctx["name"])
+        emoji_summary.append(f"{display_name}: <b>{escape_html(ctx['decision'])}</b>")
+    if emoji_summary:
+        lines.append(f'<p><b>Summary:</b> <i>{" | ".join(emoji_summary)}</i></p>')
     
     # Links
     links = data.get("links", {})
@@ -666,6 +842,7 @@ def format_html(data: dict) -> str:
 def format_text(data: dict) -> str:
     """Format CVE data as plain text."""
     lines = []
+    sla_mapping = get_sla_mapping()
     
     # Header
     lines.append(f"CVE Evaluation for {data['cve_id']}")
@@ -673,23 +850,10 @@ def format_text(data: dict) -> str:
     # CVE Details
     lines.append("")
     lines.append("CVE Details:")
-    parts = []
     details = data.get("cve_details", {})
-    
-    if "exploitation" in details:
-        parts.append(f"Exploitation: {details['exploitation']}")
-    if "automatable" in details:
-        parts.append(f"Automatable: {details['automatable']}")
-    if "impact" in details:
-        parts.append(f"Impact: {details['impact']}")
-    if "cvss" in details:
-        cvss = details["cvss"]
-        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
-    if "epss" in details:
-        epss = details["epss"]
-        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
-    
+    parts = _build_details_line(details)
     lines.append(" | ".join(parts) if parts else "No details available")
+    lines.append("")
     
     # Summary and affected
     if data.get("summary"):
@@ -697,28 +861,39 @@ def format_text(data: dict) -> str:
     if data.get("affected"):
         lines.append(f"Affected: {', '.join(data['affected'])}")
     
-    # Context evaluations
+    # Check if this is a CVSS-based fallback evaluation (no SSVC data)
+    is_fallback = all(
+        ctx.get("exploitation") == "status unknown" for ctx in data.get("contexts", [])
+    )
+    
+    # Context evaluations (add blank line before)
     lines.append("")
-    lines.append("Context-Based Evaluations:")
+    lines.append("")
+    if is_fallback:
+        lines.append("Context-Based Evaluations (CVSS based, no SSVC data yet):")
+    else:
+        lines.append("Context-Based Evaluations:")
     
     for ctx in data["contexts"]:
-        lines.append(f"{ctx['name']}:")
-        lines.append(f"  Decision: {ctx['decision']}")
-        lines.append(f"  SLA: {ctx['sla']}")
-        lines.append(f"  {ctx['details']}")
+        decision = ctx["decision"]
+        sla = sla_mapping.get(decision, "Unknown SLA")
+        ctx_details = _build_context_details(ctx)
+        display_name = _get_context_display_name(ctx["name"])
+        
+        lines.append(f"{display_name}:")
+        lines.append(f"  Decision: {decision}")
+        lines.append(f"  SLA: {sla}")
+        lines.append(f"  {ctx_details}")
         lines.append("")
     
-    # Summary
-    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    # Build summary based on available contexts
-    summary_parts = []
-    if len(decisions) >= 1:
-        summary_parts.append(f"Internet: {decisions[0]}")
-    if len(decisions) >= 2:
-        summary_parts.append(f"Local: {decisions[1]}")
-    if len(decisions) >= 3:
-        summary_parts.append(f"Critical: {decisions[2]}")
-    lines.append(f"Summary: {(' | ').join(summary_parts)}")
+    # Summary with emoji (add blank line before)
+    emoji_summary = []
+    for ctx in data["contexts"]:
+        display_name = _get_context_display_name(ctx["name"])
+        emoji_summary.append(f"{display_name}: {ctx['decision']}")
+    if emoji_summary:
+        lines.append("")
+        lines.append(f"Summary: {' | '.join(emoji_summary)}")
     lines.append("")
     
     # Links
@@ -735,6 +910,7 @@ def format_text(data: dict) -> str:
 def format_markdown(data: dict) -> str:
     """Format CVE data as Markdown."""
     lines = []
+    sla_mapping = get_sla_mapping()
     
     # Header
     cve_id = data["cve_id"]
@@ -744,22 +920,8 @@ def format_markdown(data: dict) -> str:
     lines.append("")
     lines.append("## CVE Details")
     
-    parts = []
     details = data.get("cve_details", {})
-    
-    if "exploitation" in details:
-        parts.append(f"**Exploitation:** {details['exploitation']}")
-    if "automatable" in details:
-        parts.append(f"**Automatable:** {details['automatable']}")
-    if "impact" in details:
-        parts.append(f"**Impact:** {details['impact']}")
-    if "cvss" in details:
-        cvss = details["cvss"]
-        parts.append(f"**CVSS:** {cvss['score']} {cvss['version']} ({cvss['classification']})")
-    if "epss" in details:
-        epss = details["epss"]
-        parts.append(f"**EPSS:** {epss['score']:.1f}% {epss['percentile_desc']}")
-    
+    parts = _build_details_line(details)
     lines.append(" | ".join(parts) if parts else "No details available")
     
     # Summary and affected
@@ -773,21 +935,35 @@ def format_markdown(data: dict) -> str:
         lines.append("## Affected Software")
         lines.append(", ".join(data['affected']))
     
+    # Check if this is a CVSS-based fallback evaluation (no SSVC data)
+    is_fallback = all(
+        ctx.get("exploitation") == "status unknown" for ctx in data.get("contexts", [])
+    )
+    
     # Context evaluations
     lines.append("")
-    lines.append("## Context-Based Evaluations")
+    if is_fallback:
+        lines.append("## Context-Based Evaluations (CVSS based, no SSVC data yet)")
+    else:
+        lines.append("## Context-Based Evaluations")
     lines.append("")
     lines.append("| Context | Decision | SLA | Details |")
     lines.append("|---------|----------|-----|---------|")
     
     for ctx in data["contexts"]:
-        lines.append(f"| {ctx['name']} | **{ctx['decision']}** | {ctx['sla']} | {ctx['details']} |")
+        decision = ctx["decision"]
+        sla = sla_mapping.get(decision, "Unknown SLA")
+        ctx_details = _build_context_details(ctx)
+        display_name = _get_context_display_name(ctx["name"])
+        lines.append(f"| {display_name} | **{decision}** | {sla} | {ctx_details} |")
     
-    # Summary
+    # Summary with emoji
+    emoji_summary = []
+    for ctx in data["contexts"]:
+        display_name = _get_context_display_name(ctx["name"])
+        emoji_summary.append(f"{display_name}: **{ctx['decision']}**")
     lines.append("")
-    decisions = [c["decision"].replace("**", "") for c in data["contexts"]]
-    lines.append(f"### Summary")
-    lines.append(f"Internet: **{decisions[0]}** | Local: **{decisions[1]}** | Critical: **{decisions[2]}**")
+    lines.append(f"**Summary:** {' | '.join(emoji_summary)}")
     
     # Links
     lines.append("")
@@ -921,6 +1097,7 @@ def evaluate_cve(cve_id: str) -> dict:
 def format_text_filtered(data: dict, internet_facing: bool = False, critical: bool = False, local: bool = False) -> str:
     """Format CVE data as plain text with filtered contexts."""
     lines = []
+    sla_mapping = get_sla_mapping()
     
     # Header
     lines.append(f"CVE Evaluation for {data['cve_id']}")
@@ -928,23 +1105,10 @@ def format_text_filtered(data: dict, internet_facing: bool = False, critical: bo
     # CVE Details
     lines.append("")
     lines.append("CVE Details:")
-    parts = []
     details = data.get("cve_details", {})
-    
-    if "exploitation" in details:
-        parts.append(f"Exploitation: {details['exploitation']}")
-    if "automatable" in details:
-        parts.append(f"Automatable: {details['automatable']}")
-    if "impact" in details:
-        parts.append(f"Impact: {details['impact']}")
-    if "cvss" in details:
-        cvss = details["cvss"]
-        parts.append(f"CVSS {cvss['version']}: {cvss['score']} ({cvss['classification']})")
-    if "epss" in details:
-        epss = details["epss"]
-        parts.append(f"EPSS Exploit Likelihood (30d): {epss['score']:.1f}% ({epss['percentile_desc']})")
-    
+    parts = _build_details_line(details)
     lines.append(" | ".join(parts) if parts else "No details available")
+    lines.append("")
     
     # Summary and affected
     if data.get("summary"):
@@ -952,9 +1116,18 @@ def format_text_filtered(data: dict, internet_facing: bool = False, critical: bo
     if data.get("affected"):
         lines.append(f"Affected: {', '.join(data['affected'])}")
     
-    # Context evaluations - filter based on flags
+    # Check if this is a CVSS-based fallback evaluation (no SSVC data)
+    is_fallback = all(
+        ctx.get("exploitation") == "status unknown at the moment" for ctx in data.get("contexts", [])
+    )
+    
+    # Context evaluations - filter based on flags (add blank line before)
     lines.append("")
-    lines.append("Context-Based Evaluations:")
+    lines.append("")
+    if is_fallback:
+        lines.append("Context-Based Evaluations (CVSS based, no official SSVC data available at the moment):")
+    else:
+        lines.append("Context-Based Evaluations:")
     
     contexts = data["contexts"]
     if internet_facing:
@@ -968,33 +1141,24 @@ def format_text_filtered(data: dict, internet_facing: bool = False, critical: bo
         contexts = data["contexts"]
     
     for ctx in contexts:
-        lines.append(f"{ctx['name']}:")
-        lines.append(f"  Decision: {ctx['decision']}")
-        lines.append(f"  SLA: {ctx['sla']}")
-        lines.append(f"  {ctx['details']}")
+        decision = ctx["decision"]
+        sla = sla_mapping.get(decision, "Unknown SLA")
+        ctx_details = _build_context_details(ctx)
+        display_name = _get_context_display_name(ctx["name"])
+        
+        lines.append(f"{display_name}:")
+        lines.append(f"  Decision: {decision}")
+        lines.append(f"  SLA: {sla}")
+        lines.append(f"  {ctx_details}")
         lines.append("")
     
-    # Summary
-    decisions = [c["decision"].replace("**", "") for c in contexts]
-    if internet_facing:
-        lines.append(f"Summary: Internet: {decisions[0] if decisions else 'N/A'}")
-    elif critical:
-        lines.append(f"Summary: Critical: {decisions[0] if decisions else 'N/A'}")
-    elif local:
-        lines.append(f"Summary: Local: {decisions[0] if decisions else 'N/A'}")
-    else:
-        # Build summary based on available contexts
-        summary_parts = []
-        for i, ctx in enumerate(contexts):
-            ctx_name = ctx["name"]
-            decision = decisions[i] if i < len(decisions) else 'N/A'
-            if "Internet" in ctx_name:
-                summary_parts.append(f"Internet: {decision}")
-            elif "Local" in ctx_name:
-                summary_parts.append(f"Local: {decision}")
-            elif "Critical" in ctx_name:
-                summary_parts.append(f"Critical: {decision}")
-        lines.append(f"Summary: {' | '.join(summary_parts)}")
+    # Summary with emoji (add blank line before)
+    emoji_summary = []
+    for ctx in contexts:
+        display_name = _get_context_display_name(ctx["name"])
+        emoji_summary.append(f"{display_name}: {ctx['decision']}")
+    if emoji_summary:
+        lines.append(f"Summary: {' | '.join(emoji_summary)}")
     lines.append("")
     
     # Links
@@ -1114,13 +1278,12 @@ def main():
         contexts = result["data"]["contexts"]
         new_contexts = []
         for ctx in contexts:
-            ctx_name = ctx["name"]
-            # Match context by emoji prefix
-            if ctx_name.startswith("🌐") and is_exposed:
+            # Match context by name and calculated values
+            if ctx["name"] == "Internet-Exposed" and is_exposed:
                 new_contexts.append(ctx)
-            elif ctx_name.startswith("⚠️") and is_critical:
+            elif ctx["name"] == "Critical System" and is_critical:
                 new_contexts.append(ctx)
-            elif ctx_name.startswith("🏠") and not is_exposed and not is_critical:
+            elif ctx["name"] == "Local System" and not is_exposed and not is_critical:
                 new_contexts.append(ctx)
         
         filtered_data = {
@@ -1167,11 +1330,11 @@ def main():
                     pass
             
             # Determine context name based on is_exposed and is_critical
-            ctx_name = "🏠 Local System"
+            ctx_name = "Local System"
             if is_exposed:
-                ctx_name = "🌐 Internet-Exposed"
+                ctx_name = "Internet-Exposed"
             elif is_critical:
-                ctx_name = "⚠️ Critical System"
+                ctx_name = "Critical System"
             
             # Find the matching context
             ctx = None
